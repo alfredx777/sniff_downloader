@@ -10,6 +10,7 @@ pub struct DownloadRow {
     pub total: Option<u64>,
     pub ranged: bool,
     pub status: String,
+    pub headers: std::collections::HashMap<String, String>,
     pub segments: Vec<(u64, u64, u64)>, // (start, end, done)
 }
 
@@ -37,6 +38,9 @@ impl Db {
                  PRIMARY KEY (download_id, idx)
              );",
         )?;
+        // upgrade older databases; fails harmlessly if the column already exists
+        conn.execute("ALTER TABLE downloads ADD COLUMN headers TEXT", [])
+            .ok();
         Ok(Self(Mutex::new(conn)))
     }
 
@@ -47,13 +51,20 @@ impl Db {
         total: Option<u64>,
         ranged: bool,
         segments: &[(u64, u64)],
+        headers: &std::collections::HashMap<String, String>,
     ) -> rusqlite::Result<u32> {
         let mut conn = self.0.lock().unwrap();
         let tx = conn.transaction()?;
         tx.execute(
-            "INSERT INTO downloads (url, path, total, ranged, status)
-             VALUES (?1, ?2, ?3, ?4, 'downloading')",
-            params![url, path, total.map(|t| t as i64), ranged as i64],
+            "INSERT INTO downloads (url, path, total, ranged, status, headers)
+             VALUES (?1, ?2, ?3, ?4, 'downloading', ?5)",
+            params![
+                url,
+                path,
+                total.map(|t| t as i64),
+                ranged as i64,
+                serde_json::to_string(headers).unwrap_or_default()
+            ],
         )?;
         let id = tx.last_insert_rowid();
         for (i, (s, e)) in segments.iter().enumerate() {
@@ -83,10 +94,18 @@ impl Db {
         tx.commit()
     }
 
+    pub fn delete_download(&self, id: u32) -> rusqlite::Result<()> {
+        self.0
+            .lock()
+            .unwrap()
+            .execute("DELETE FROM downloads WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
     pub fn load_all(&self) -> rusqlite::Result<Vec<DownloadRow>> {
         let conn = self.0.lock().unwrap();
         let mut stmt =
-            conn.prepare("SELECT id, url, path, total, ranged, status FROM downloads ORDER BY id")?;
+            conn.prepare("SELECT id, url, path, total, ranged, status, headers FROM downloads ORDER BY id")?;
         let mut rows: Vec<DownloadRow> = stmt
             .query_map([], |r| {
                 Ok(DownloadRow {
@@ -96,6 +115,10 @@ impl Db {
                     total: r.get::<_, Option<i64>>(3)?.map(|t| t as u64),
                     ranged: r.get::<_, i64>(4)? != 0,
                     status: r.get(5)?,
+                    headers: r
+                        .get::<_, Option<String>>(6)?
+                        .and_then(|s| serde_json::from_str(&s).ok())
+                        .unwrap_or_default(),
                     segments: Vec::new(),
                 })
             })?

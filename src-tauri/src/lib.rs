@@ -1,5 +1,6 @@
 mod db;
 mod engine;
+mod server;
 
 use tauri::Manager;
 
@@ -13,13 +14,18 @@ pub fn run() {
             std::fs::create_dir_all(&dir)?;
             app.manage(db::Db::open(&dir.join("downloads.db"))?);
             engine::restore_downloads(app.handle());
+            server::start(app.handle())?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             engine::start_download,
             engine::pause_download,
             engine::resume_download,
-            engine::list_downloads
+            engine::list_downloads,
+            engine::delete_download,
+            engine::open_download,
+            engine::reveal_download,
+            server::get_pairing
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

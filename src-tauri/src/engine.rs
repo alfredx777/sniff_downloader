@@ -20,6 +20,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+const MAX_ACTIVE: usize = 3;
 const MAX_SEGMENTS: u64 = 8;
 const MIN_SEGMENT_SIZE: u64 = 1_000_000;
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
@@ -107,9 +108,65 @@ fn emit(app: &AppHandle, job: &Job, speed: u64) {
     app.emit("download-progress", job.snapshot(speed)).ok();
 }
 
-fn make_client() -> Result<Client, String> {
+/// Starts queued downloads while there is room for more active ones.
+fn schedule(app: &AppHandle) {
+    let state = app.state::<Downloads>();
+    let (mut active, mut queued) = {
+        let jobs = state.jobs.lock().unwrap();
+        let active = jobs
+            .values()
+            .filter(|j| j.running.load(Ordering::SeqCst))
+            .count();
+        let queued: Vec<Arc<Job>> = jobs
+            .values()
+            .filter(|j| {
+                !j.running.load(Ordering::SeqCst) && *j.status.lock().unwrap() == "queued"
+            })
+            .cloned()
+            .collect();
+        (active, queued)
+    };
+    queued.sort_by_key(|j| j.id);
+
+    for job in queued {
+        if active >= MAX_ACTIVE {
+            break;
+        }
+        if job.running.swap(true, Ordering::SeqCst) {
+            continue;
+        }
+        active += 1;
+        let token = CancellationToken::new();
+        *job.token.lock().unwrap() = token.clone();
+        tauri::async_runtime::spawn(run_job(app.clone(), job, token));
+    }
+}
+
+fn make_client(headers: &HashMap<String, String>) -> Result<Client, String> {
+    let mut map = header::HeaderMap::new();
+    let mut ua = USER_AGENT.to_string();
+    for (k, v) in headers {
+        let lk = k.to_ascii_lowercase();
+        if lk == "user-agent" {
+            ua = v.clone();
+            continue;
+        }
+        // headers we control ourselves, or that would break segmented downloads
+        if ["range", "host", "content-length", "accept-encoding", "connection"]
+            .contains(&lk.as_str())
+        {
+            continue;
+        }
+        if let (Ok(name), Ok(val)) = (
+            header::HeaderName::from_bytes(k.as_bytes()),
+            header::HeaderValue::from_str(v),
+        ) {
+            map.insert(name, val);
+        }
+    }
     Client::builder()
-        .user_agent(USER_AGENT)
+        .user_agent(ua)
+        .default_headers(map)
         .connect_timeout(Duration::from_secs(15))
         .build()
         .map_err(|e| e.to_string())
@@ -328,20 +385,31 @@ async fn run_job(app: AppHandle, job: Arc<Job>, token: CancellationToken) {
         .save_progress(job.id, &status, &job.done_vec())
         .ok();
     emit(&app, &job, 0);
+    schedule(&app);
 }
 
 #[tauri::command]
 pub async fn start_download(
     app: AppHandle,
-    state: State<'_, Downloads>,
-    db: State<'_, Db>,
     url: String,
     filename: String,
 ) -> Result<u32, String> {
+    add_download(&app, url, filename, HashMap::new()).await
+}
+
+/// Shared by the UI command and the local HTTP server.
+pub async fn add_download(
+    app: &AppHandle,
+    url: String,
+    filename: String,
+    headers: HashMap<String, String>,
+) -> Result<u32, String> {
+    let state = app.state::<Downloads>();
+    let db = app.state::<Db>();
     let dir = app.path().download_dir().map_err(|e| e.to_string())?;
     let path = unique_path(&dir, &filename);
 
-    let client = make_client()?;
+    let client = make_client(&headers)?;
     let (total, ranged) = probe(&client, &url).await?;
 
     let file = File::create(&path).await.map_err(|e| e.to_string())?;
@@ -361,10 +429,9 @@ pub async fn start_download(
 
     let ranges: Vec<(u64, u64)> = segments.iter().map(|s| (s.start, s.end)).collect();
     let id = db
-        .insert_download(&url, &path.to_string_lossy(), total, ranged, &ranges)
+        .insert_download(&url, &path.to_string_lossy(), total, ranged, &ranges, &headers)
         .map_err(|e| e.to_string())?;
 
-    let token = CancellationToken::new();
     let job = Arc::new(Job {
         id,
         url,
@@ -373,19 +440,33 @@ pub async fn start_download(
         ranged,
         segments,
         client,
-        token: Mutex::new(token.clone()),
-        running: AtomicBool::new(true),
-        status: Mutex::new("downloading".to_string()),
+        token: Mutex::new(CancellationToken::new()),
+        running: AtomicBool::new(false),
+        status: Mutex::new("queued".to_string()),
     });
     state.jobs.lock().unwrap().insert(id, job.clone());
 
-    tauri::async_runtime::spawn(run_job(app, job, token));
+    emit(&app, &job, 0);
+    schedule(&app);
     Ok(id)
 }
 
 #[tauri::command]
-pub fn pause_download(state: State<'_, Downloads>, id: u32) -> Result<(), String> {
-    state.get(id)?.token.lock().unwrap().cancel();
+pub fn pause_download(
+    app: AppHandle,
+    state: State<'_, Downloads>,
+    id: u32,
+) -> Result<(), String> {
+    let job = state.get(id)?;
+    if job.running.load(Ordering::SeqCst) {
+        job.token.lock().unwrap().cancel();
+    } else if *job.status.lock().unwrap() == "queued" {
+        *job.status.lock().unwrap() = "paused".to_string();
+        app.state::<Db>()
+            .save_progress(id, "paused", &job.done_vec())
+            .ok();
+        emit(&app, &job, 0);
+    }
     Ok(())
 }
 
@@ -411,13 +492,62 @@ pub fn resume_download(
         }
     }
 
-    if job.running.swap(true, Ordering::SeqCst) {
+    if job.running.load(Ordering::SeqCst) {
         return Err("download is still running".into());
     }
-    let token = CancellationToken::new();
-    *job.token.lock().unwrap() = token.clone();
-    tauri::async_runtime::spawn(run_job(app, job, token));
+    *job.status.lock().unwrap() = "queued".to_string();
+    emit(&app, &job, 0);
+    schedule(&app);
     Ok(())
+}
+
+#[tauri::command]
+pub async fn delete_download(
+    state: State<'_, Downloads>,
+    db: State<'_, Db>,
+    id: u32,
+    delete_file: bool,
+) -> Result<(), String> {
+    let job = state
+        .jobs
+        .lock()
+        .unwrap()
+        .remove(&id)
+        .ok_or_else(|| "unknown download".to_string())?;
+
+    job.token.lock().unwrap().cancel();
+    // wait (up to 5s) for the workers to release the file
+    for _ in 0..50 {
+        if !job.running.load(Ordering::SeqCst) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    db.delete_download(id).map_err(|e| e.to_string())?;
+    if delete_file {
+        std::fs::remove_file(&job.path).ok();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn open_download(
+    app: AppHandle,
+    state: State<'_, Downloads>,
+    id: u32,
+) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let job = state.get(id)?;
+    app.opener()
+        .open_path(job.path.to_string_lossy().into_owned(), None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn reveal_download(state: State<'_, Downloads>, id: u32) -> Result<(), String> {
+    let job = state.get(id)?;
+    tauri_plugin_opener::reveal_item_in_dir(&job.path).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -437,10 +567,6 @@ pub fn list_downloads(state: State<'_, Downloads>) -> Vec<Progress> {
 pub fn restore_downloads(app: &AppHandle) {
     let rows = match app.state::<Db>().load_all() {
         Ok(r) => r,
-        Err(_) => return,
-    };
-    let client = match make_client() {
-        Ok(c) => c,
         Err(_) => return,
     };
     let state = app.state::<Downloads>();
@@ -465,7 +591,10 @@ pub fn restore_downloads(app: &AppHandle) {
             total: row.total,
             ranged: row.ranged,
             segments,
-            client: client.clone(),
+            client: match make_client(&row.headers) {
+                Ok(c) => c,
+                Err(_) => continue,
+            },
             token: Mutex::new(CancellationToken::new()),
             running: AtomicBool::new(false),
             status: Mutex::new(status.to_string()),
