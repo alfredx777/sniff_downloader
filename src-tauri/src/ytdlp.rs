@@ -43,8 +43,48 @@ fn find_ytdlp() -> PathBuf {
     PathBuf::from("yt-dlp") // fall back to PATH
 }
 
+/// Deno's Windows installer may add this directory to PATH after the app was
+/// started. Check it directly as well, so a relaunch can still find Deno.
+fn find_deno() -> Option<PathBuf> {
+    let name = if cfg!(windows) { "deno.exe" } else { "deno" };
+    let mut candidates = Vec::new();
+
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join(name));
+        }
+    }
+    if let Some(home) = std::env::var_os("USERPROFILE") {
+        candidates.push(PathBuf::from(home).join(".deno").join("bin").join(name));
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let packages = PathBuf::from(local)
+            .join("Microsoft")
+            .join("WinGet")
+            .join("Packages");
+        if let Ok(entries) = std::fs::read_dir(packages) {
+            candidates.extend(entries.flatten().filter_map(|entry| {
+                let folder = entry.file_name();
+                folder
+                    .to_string_lossy()
+                    .starts_with("DenoLand.Deno_")
+                    .then(|| entry.path().join(name))
+            }));
+        }
+    }
+    if let Some(path) = std::env::var_os("PATH") {
+        candidates.extend(std::env::split_paths(&path).map(|dir| dir.join(name)));
+    }
+
+    candidates.into_iter().find(|p| p.is_file())
+}
+
 fn command() -> tokio::process::Command {
     let mut c = tokio::process::Command::new(find_ytdlp());
+    if let Some(deno) = find_deno() {
+        c.arg("--js-runtimes")
+            .arg(format!("deno:{}", deno.display()));
+    }
     c.env("PYTHONUNBUFFERED", "1");
     c.env("PYTHONIOENCODING", "utf-8");
     c.kill_on_drop(true);

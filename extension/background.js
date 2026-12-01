@@ -109,7 +109,9 @@ function classify(url, contentType) {
   const ct = (contentType || "").split(";")[0].trim().toLowerCase();
   let path = "";
   try {
-    path = new URL(url).pathname.toLowerCase();
+    const parsed = new URL(url);
+    if (isGoogleVideoHost(parsed.hostname)) return null;
+    path = parsed.pathname.toLowerCase();
   } catch {
     return null;
   }
@@ -123,6 +125,10 @@ function classify(url, contentType) {
   if (ct.startsWith("video/") || /\.(mp4|m4v|webm|mkv|mov|avi|flv)$/.test(path)) return "video";
   if (ct.startsWith("audio/") || /\.(mp3|m4a|flac|ogg|opus|wav)$/.test(path)) return "audio";
   return null;
+}
+
+function isGoogleVideoHost(hostname) {
+  return hostname === "googlevideo.com" || hostname.endsWith(".googlevideo.com");
 }
 
 // storage writes are queued so simultaneous requests can't overwrite each other
@@ -157,7 +163,7 @@ chrome.webRequest.onHeadersReceived.addListener(
   (d) => {
     if (d.tabId < 0 || (d.statusCode !== 200 && d.statusCode !== 206)) return;
     try {
-      if (new URL(d.url).hostname.endsWith(".googlevideo.com")) return;
+      if (isGoogleVideoHost(new URL(d.url).hostname)) return;
     } catch {}
     const header = (n) =>
       d.responseHeaders?.find((h) => h.name.toLowerCase() === n)?.value;
@@ -188,7 +194,14 @@ chrome.tabs.onRemoved.addListener((id) => {
 async function mediaFor(tabId) {
   if (tabId == null) return [];
   const key = "media:" + tabId;
-  return (await chrome.storage.session.get(key))[key] || [];
+  const items = (await chrome.storage.session.get(key))[key] || [];
+  return items.filter((item) => {
+    try {
+      return !isGoogleVideoHost(new URL(item.url).hostname);
+    } catch {
+      return false;
+    }
+  });
 }
 
 // ---------- messages from the popup and the page button ----------
