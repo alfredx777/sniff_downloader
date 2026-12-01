@@ -17,6 +17,7 @@
   let error = $state("");
   let tab = $state<Tab>("all");
   let confirmId = $state<number | null>(null);
+  let busy = $state(false);
   let items = $state<Record<number, Item>>({});
   const deleted = new Set<number>();
   let pairing = $state<{ port: number; token: string } | null>(null);
@@ -92,7 +93,9 @@
       error = "That doesn't look like a valid link";
       return;
     }
+    busy = true;
     if (await call("start_download", { url: link, filename: name })) url = "";
+    busy = false;
   }
 
   async function copyToken() {
@@ -136,7 +139,9 @@
     }}
   >
     <input bind:value={url} placeholder="Paste a direct download link" />
-    <button class="primary" type="submit" disabled={!url.trim()}>Download</button>
+    <button class="primary" type="submit" disabled={!url.trim() || busy}>
+      {busy ? "Checking…" : "Download"}
+    </button>
   </form>
   {#if error}<p class="err">{error}</p>{/if}
 

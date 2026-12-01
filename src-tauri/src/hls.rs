@@ -26,6 +26,7 @@ pub struct Seg {
 pub struct Track {
     pub init: Option<Url>, // fMP4 init segment
     pub segments: Vec<Seg>,
+    pub ext: &'static str, // what the joined file is: "ts" or "mp4"
 }
 
 pub struct Plan {
@@ -83,6 +84,8 @@ pub struct StreamState {
     pub total: AtomicU64, // all segments (0 until planned)
     pub tmp: PathBuf,     // folder holding the segment files
     pub plan: Mutex<Option<Plan>>,
+    pub extract: bool,         // true = downloaded by yt-dlp instead of segment by segment
+    pub fixed_total: AtomicU64, // known total size for extractor downloads (0 = unknown)
 }
 
 impl StreamState {
@@ -93,6 +96,8 @@ impl StreamState {
             total: AtomicU64::new(0),
             tmp,
             plan: Mutex::new(None),
+            extract: false,
+            fixed_total: AtomicU64::new(0),
         }
     }
 
@@ -102,6 +107,7 @@ impl StreamState {
         if finished {
             let size = std::fs::metadata(final_path).map(|m| m.len()).unwrap_or(0);
             s.bytes.store(size, Ordering::Relaxed);
+            s.fixed_total.store(size, Ordering::Relaxed);
             s.done.store(1, Ordering::Relaxed);
             s.total.store(1, Ordering::Relaxed);
         } else if let Ok(rd) = std::fs::read_dir(&s.tmp) {
@@ -122,6 +128,14 @@ impl StreamState {
 
     /// Total size guessed from the segments finished so far.
     pub fn estimate(&self) -> Option<u64> {
+        if self.extract {
+            let fixed = self.fixed_total.load(Ordering::Relaxed);
+            return if fixed > 0 {
+                Some(fixed.max(self.bytes.load(Ordering::Relaxed)))
+            } else {
+                None
+            };
+        }
         let done = self.done.load(Ordering::Relaxed);
         let total = self.total.load(Ordering::Relaxed);
         if done == 0 || total == 0 {
@@ -303,7 +317,8 @@ fn parse_media(text: &str, base: &Url) -> Result<Track, String> {
     if segs.is_empty() {
         return Err("the playlist has no segments".into());
     }
-    Ok(Track { init, segments: segs })
+    let ext = if init.is_some() { "mp4" } else { "ts" };
+    Ok(Track { init, segments: segs, ext })
 }
 
 async fn load_track(client: &Client, url: &Url) -> Result<Track, String> {
@@ -315,8 +330,11 @@ async fn load_track(client: &Client, url: &Url) -> Result<Track, String> {
 pub async fn build_plan(client: &Client, url: &str) -> Result<Plan, String> {
     let base = Url::parse(url).map_err(|e| e.to_string())?;
     let text = get_text(client, &base).await?;
+    if text.contains("<MPD") {
+        return crate::dash::build_dash(&text, &base);
+    }
     if !text.trim_start().starts_with("#EXTM3U") {
-        return Err("that link isn't an HLS playlist".into());
+        return Err("that link isn't a stream playlist".into());
     }
 
     let mut tracks = Vec::new();
@@ -389,7 +407,7 @@ pub async fn fetch_segment(client: &Client, plan: &Plan, it: &Item) -> Result<Ve
 
 /// Appends a track's segment files into one file ffmpeg can read.
 pub async fn concat_track(plan: &Plan, ti: usize, tmp: &Path) -> Result<PathBuf, String> {
-    let ext = if plan.tracks[ti].init.is_some() { "mp4" } else { "ts" };
+    let ext = plan.tracks[ti].ext;
     let out_path = tmp.join(format!("track{ti}.{ext}"));
     let mut out = tokio::fs::File::create(&out_path)
         .await
@@ -406,7 +424,7 @@ pub async fn concat_track(plan: &Plan, ti: usize, tmp: &Path) -> Result<PathBuf,
     Ok(out_path)
 }
 
-fn find_ffmpeg() -> PathBuf {
+pub fn find_ffmpeg() -> PathBuf {
     let name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {

@@ -1,5 +1,6 @@
 use crate::db::Db;
 use crate::hls::{self, StreamState};
+use crate::ytdlp;
 use futures_util::StreamExt;
 use reqwest::{header, Client, StatusCode};
 use serde::Serialize;
@@ -22,6 +23,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 const MAX_ACTIVE: usize = 3;
+const WEBPAGE: &str = "__webpage__";
 const MAX_SEGMENTS: u64 = 8;
 const MIN_SEGMENT_SIZE: u64 = 1_000_000;
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
@@ -146,7 +148,10 @@ fn schedule(app: &AppHandle) {
         active += 1;
         let token = CancellationToken::new();
         *job.token.lock().unwrap() = token.clone();
-        if job.stream.is_some() {
+        let extract = job.stream.as_ref().map_or(false, |s| s.extract);
+        if extract {
+            tauri::async_runtime::spawn(run_extract_job(app.clone(), job, token));
+        } else if job.stream.is_some() {
             tauri::async_runtime::spawn(run_stream_job(app.clone(), job, token));
         } else {
             tauri::async_runtime::spawn(run_job(app.clone(), job, token));
@@ -229,6 +234,15 @@ async fn probe(client: &Client, url: &str) -> Result<(Option<u64>, bool), String
         .send()
         .await
         .map_err(|e| e.to_string())?;
+
+    let is_html = resp
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map_or(false, |v| v.to_ascii_lowercase().starts_with("text/html"));
+    if is_html {
+        return Err(WEBPAGE.to_string());
+    }
 
     if resp.status() == StatusCode::PARTIAL_CONTENT {
         let total = resp
@@ -430,8 +444,11 @@ async fn add_stream(
 
     // streams always end up as .mp4
     let mut name = filename.trim().to_string();
-    if name.to_ascii_lowercase().ends_with(".m3u8") {
+    let lc = name.to_ascii_lowercase();
+    if lc.ends_with(".m3u8") {
         name.truncate(name.len() - 5);
+    } else if lc.ends_with(".mpd") {
+        name.truncate(name.len() - 4);
     }
     if !name.to_ascii_lowercase().ends_with(".mp4") {
         name.push_str(".mp4");
@@ -597,6 +614,126 @@ async fn stream_download(
     Ok(StreamEnd::Done)
 }
 
+// ---------- extractor (yt-dlp) ----------
+
+async fn add_extract(app: &AppHandle, url: String) -> Result<u32, String> {
+    let state = app.state::<Downloads>();
+    let db = app.state::<Db>();
+    let dir = app.path().download_dir().map_err(|e| e.to_string())?;
+
+    // ask yt-dlp what this link is; fails early if it's unsupported, private, live...
+    let info = ytdlp::probe(&url).await?;
+    if info.live {
+        return Err("live streams aren't supported yet".into());
+    }
+    let title: String = info.title.chars().take(150).collect();
+    let path = unique_path(&dir, &format!("{title}.{}", info.ext));
+
+    let client = make_client(&HashMap::new())?;
+    let id = db
+        .insert_download(
+            &url,
+            &path.to_string_lossy(),
+            None,
+            false,
+            &[],
+            &HashMap::new(),
+            "ytdlp",
+        )
+        .map_err(|e| e.to_string())?;
+
+    let mut s = StreamState::new(dir.join(format!(".myidm-{id}")));
+    s.extract = true;
+    s.fixed_total
+        .store(info.size.unwrap_or(0), Ordering::Relaxed);
+    let st = Arc::new(s);
+
+    let job = Arc::new(Job {
+        id,
+        url,
+        path,
+        total: None,
+        ranged: false,
+        segments: Vec::new(),
+        client,
+        token: Mutex::new(CancellationToken::new()),
+        running: AtomicBool::new(false),
+        status: Mutex::new("queued".to_string()),
+        stream: Some(st),
+    });
+    state.jobs.lock().unwrap().insert(id, job.clone());
+    emit(app, &job, 0);
+    schedule(app);
+    Ok(id)
+}
+
+async fn extract_download(
+    app: &AppHandle,
+    job: &Arc<Job>,
+    st: &Arc<StreamState>,
+    token: &CancellationToken,
+) -> Result<bool, String> {
+    tokio::fs::create_dir_all(&st.tmp)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let (app2, job2, st2) = (app.clone(), job.clone(), st.clone());
+    let finished = ytdlp::download(&job.url, &st.tmp, token, move |ev| match ev {
+        ytdlp::Event::Progress {
+            downloaded,
+            total,
+            speed,
+        } => {
+            st2.bytes.store(downloaded, Ordering::Relaxed);
+            if let Some(t) = total {
+                if t > st2.fixed_total.load(Ordering::Relaxed) {
+                    st2.fixed_total.store(t, Ordering::Relaxed);
+                }
+            }
+            emit(&app2, &job2, speed);
+        }
+        ytdlp::Event::Processing => {
+            *job2.status.lock().unwrap() = "processing".to_string();
+            emit(&app2, &job2, 0);
+        }
+    })
+    .await?;
+    if !finished {
+        return Ok(false);
+    }
+
+    let fin = ytdlp::find_final(&st.tmp)
+        .ok_or("the download finished but the file wasn't found")?;
+    if std::fs::rename(&fin, &job.path).is_err() {
+        std::fs::copy(&fin, &job.path).map_err(|e| e.to_string())?;
+    }
+    let size = std::fs::metadata(&job.path).map(|m| m.len()).unwrap_or(0);
+    std::fs::remove_dir_all(&st.tmp).ok();
+    st.bytes.store(size, Ordering::Relaxed);
+    st.fixed_total.store(size, Ordering::Relaxed);
+    st.done.store(1, Ordering::Relaxed);
+    st.total.store(1, Ordering::Relaxed);
+    Ok(true)
+}
+
+async fn run_extract_job(app: AppHandle, job: Arc<Job>, token: CancellationToken) {
+    let st = job.stream.clone().expect("extract job");
+    *job.status.lock().unwrap() = "downloading".to_string();
+    emit(&app, &job, 0);
+
+    let status = match extract_download(&app, &job, &st, &token).await {
+        Ok(true) => "done".to_string(),
+        Ok(false) => "paused".to_string(),
+        Err(e) => format!("error: {e}"),
+    };
+
+    *job.status.lock().unwrap() = status.clone();
+    job.running.store(false, Ordering::SeqCst);
+    app.state::<Db>().save_progress(job.id, &status, &[]).ok();
+    emit(&app, &job, 0);
+    schedule(&app);
+}
+
 async fn run_stream_job(app: AppHandle, job: Arc<Job>, token: CancellationToken) {
     let st = job.stream.clone().expect("stream job");
     *job.status.lock().unwrap() = "downloading".to_string();
@@ -626,10 +763,13 @@ pub async fn add_download(
     let path_lc = reqwest::Url::parse(&url)
         .map(|u| u.path().to_ascii_lowercase())
         .unwrap_or_default();
-    if kind.as_deref() == Some("dash") || path_lc.ends_with(".mpd") {
-        return Err("DASH streams arrive in the next step".into());
+    if kind.as_deref() == Some("ytdlp") {
+        return add_extract(app, url).await;
     }
-    if kind.as_deref() == Some("hls") || path_lc.ends_with(".m3u8") {
+    let is_stream = matches!(kind.as_deref(), Some("hls") | Some("dash"))
+        || path_lc.ends_with(".m3u8")
+        || path_lc.ends_with(".mpd");
+    if is_stream {
         return add_stream(app, url, filename, headers).await;
     }
     let state = app.state::<Downloads>();
@@ -638,7 +778,11 @@ pub async fn add_download(
     let path = unique_path(&dir, &filename);
 
     let client = make_client(&headers)?;
-    let (total, ranged) = probe(&client, &url).await?;
+    // a web page (not a file): hand it to the extractor
+    let (total, ranged) = match probe(&client, &url).await {
+        Err(e) if e == WEBPAGE => return add_extract(app, url).await,
+        other => other?,
+    };
 
     let file = File::create(&path).await.map_err(|e| e.to_string())?;
     if let (Some(t), true) = (total, ranged) {
@@ -816,16 +960,18 @@ pub fn restore_downloads(app: &AppHandle) {
             })
             .collect();
         let status = if row.status == "done" { "done" } else { "paused" };
-        let stream = if row.kind.as_deref() == Some("hls") {
+        let stream = if matches!(row.kind.as_deref(), Some("hls") | Some("ytdlp")) {
             let dir = Path::new(&row.path)
                 .parent()
                 .map(|p| p.to_path_buf())
                 .unwrap_or_default();
-            Some(Arc::new(StreamState::restore(
+            let mut s = StreamState::restore(
                 dir.join(format!(".myidm-{}", row.id)),
                 Path::new(&row.path),
                 status == "done",
-            )))
+            );
+            s.extract = row.kind.as_deref() == Some("ytdlp");
+            Some(Arc::new(s))
         } else {
             None
         };

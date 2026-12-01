@@ -81,4 +81,13 @@ $("save").addEventListener("click", async () => {
   refresh();
 });
 $("capture").addEventListener("change", saveSettings);
+$("page").addEventListener("click", async () => {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const b = $("page");
+  b.disabled = true;
+  b.textContent = "Checking…";
+  const r = await chrome.runtime.sendMessage({ type: "download-page", url: tab?.url });
+  b.textContent = r && r.ok ? "Sent ✓" : (r && r.error) || "Failed";
+  b.disabled = false;
+});
 refresh();

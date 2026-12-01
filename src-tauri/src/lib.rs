@@ -1,7 +1,9 @@
 mod db;
 mod engine;
+mod dash;
 mod hls;
 mod server;
+mod ytdlp;
 
 use tauri::Manager;
 

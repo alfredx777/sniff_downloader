@@ -4,6 +4,30 @@
 
   const ICON = { video: "🎬", audio: "🎵", hls: "📺", dash: "📺" };
 
+  // on these sites only the extractor works, so sniffed items would just be noise
+  const YT_ONLY = /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com)$/;
+
+  function pageButton() {
+    const b = document.createElement("button");
+    b.className = "it";
+    b.textContent = "🌐 Download this video";
+    const s = document.createElement("small");
+    s.textContent = "best quality";
+    b.append(s);
+    b.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      b.disabled = true;
+      s.textContent = "checking…";
+      const r = await chrome.runtime
+        .sendMessage({ type: "download-page", url: location.href })
+        .catch(() => null);
+      s.textContent = r && r.ok ? "Sent ✓" : (r && r.error) || "Failed";
+      if (r && r.ok) setTimeout(() => (menu.style.display = "none"), 1200);
+      else b.disabled = false;
+    });
+    return b;
+  }
+
   const host = document.createElement("div");
   host.style.cssText = "all:initial;position:fixed;top:0;left:0;z-index:2147483647;";
   const root = host.attachShadow({ mode: "open" });
@@ -115,6 +139,8 @@
     if (!res.authed)
       return menu.append(note("Not paired yet. Click the extension icon and paste the token from the app."));
 
+    menu.append(pageButton());
+    if (YT_ONLY.test(location.hostname)) return;
     let items = res.items;
     if (!items.length && video && /^https?:/.test(video.currentSrc)) {
       items = [{ url: video.currentSrc, kind: "video", name: nameOf(video.currentSrc), size: 0 }];

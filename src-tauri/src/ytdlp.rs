@@ -1,0 +1,283 @@
+use serde_json::Value;
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio_util::sync::CancellationToken;
+
+/// Best MP4-friendly video + audio, with fallbacks for sites that offer less.
+const FORMAT: &str =
+    "bv*[vcodec^=avc1]+ba[acodec^=mp4a]/bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b";
+
+/// One easy-to-parse line per progress update.
+const PROGRESS: &str = "download:MYIDM|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.filename)s";
+
+pub struct Info {
+    pub title: String,
+    pub ext: String,
+    pub size: Option<u64>,
+    pub live: bool,
+}
+
+pub enum Event {
+    Progress {
+        downloaded: u64,
+        total: Option<u64>,
+        speed: u64,
+    },
+    Processing,
+}
+
+fn find_ytdlp() -> PathBuf {
+    let name = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let p = dir.join(name);
+            if p.exists() {
+                return p;
+            }
+        }
+    }
+    PathBuf::from("yt-dlp") // fall back to PATH
+}
+
+fn command() -> tokio::process::Command {
+    let mut c = tokio::process::Command::new(find_ytdlp());
+    c.env("PYTHONUNBUFFERED", "1");
+    c.env("PYTHONIOENCODING", "utf-8");
+    c.kill_on_drop(true);
+    #[cfg(windows)]
+    c.creation_flags(0x0800_0000); // no console window
+    c
+}
+
+fn spawn_error(e: std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        "yt-dlp not found. Install it (winget install yt-dlp.yt-dlp) or bundle it with the app"
+            .to_string()
+    } else {
+        format!("could not run yt-dlp: {e}")
+    }
+}
+
+/// Turns yt-dlp's stderr into one readable sentence.
+fn explain(stderr: &str) -> String {
+    let msg = stderr
+        .lines()
+        .rev()
+        .find(|l| l.starts_with("ERROR:"))
+        .map(|l| l.trim_start_matches("ERROR:").trim().to_string())
+        .or_else(|| {
+            stderr
+                .lines()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .map(|l| l.trim().to_string())
+        })
+        .unwrap_or_else(|| "unknown error".to_string());
+
+    if msg.contains("Unsupported URL") {
+        return "no downloadable video found on that page".to_string();
+    }
+    if msg.contains("Sign in to confirm") {
+        return format!("{msg} (this needs a signed-in session, which isn't supported yet)");
+    }
+    if stderr.contains("JavaScript runtime") {
+        return format!("{msg} (YouTube needs a JavaScript runtime: winget install DenoLand.Deno)");
+    }
+    msg
+}
+
+fn size_of(f: &Value) -> Option<u64> {
+    ["filesize", "filesize_approx"].iter().find_map(|k| {
+        f.get(*k)
+            .and_then(|x| x.as_u64().or_else(|| x.as_f64().map(|y| y as u64)))
+    })
+}
+
+/// Asks yt-dlp what this link is (title, size, container). Can take a few seconds.
+pub async fn probe(url: &str) -> Result<Info, String> {
+    let mut cmd = command();
+    cmd.args(["-J", "--no-playlist", "-f", FORMAT, "--"]).arg(url);
+
+    let out = tokio::time::timeout(Duration::from_secs(120), cmd.output())
+        .await
+        .map_err(|_| "yt-dlp took too long to analyze the link".to_string())?
+        .map_err(spawn_error)?;
+    if !out.status.success() {
+        return Err(explain(&String::from_utf8_lossy(&out.stderr)));
+    }
+
+    let v: Value = serde_json::from_slice(&out.stdout)
+        .map_err(|_| "could not read the video information".to_string())?;
+    if v["_type"] == "playlist" {
+        return Err("that link is a playlist; open a single video".to_string());
+    }
+
+    let title = v["title"].as_str().unwrap_or("video").trim().to_string();
+    let mut ext: String = v["ext"].as_str().unwrap_or("mp4").to_string();
+    ext.retain(|c| c.is_ascii_alphanumeric());
+    if ext.is_empty() {
+        ext = "mp4".to_string();
+    }
+    let size = match v["requested_formats"].as_array() {
+        Some(fs) => {
+            let sizes: Vec<u64> = fs.iter().filter_map(size_of).collect();
+            if sizes.is_empty() {
+                None
+            } else {
+                Some(sizes.iter().sum())
+            }
+        }
+        None => size_of(&v),
+    };
+
+    Ok(Info {
+        title: if title.is_empty() { "video".to_string() } else { title },
+        ext,
+        size,
+        live: v["is_live"].as_bool().unwrap_or(false),
+    })
+}
+
+/// "None" / "NA" simply fail to parse and become None.
+fn num(s: Option<&str>) -> Option<f64> {
+    s.and_then(|x| x.trim().parse::<f64>().ok())
+}
+
+/// yt-dlp.exe can be a launcher that starts a second process, so pausing kills the whole tree.
+async fn kill_tree(child: &mut tokio::process::Child) {
+    #[cfg(windows)]
+    {
+        if let Some(pid) = child.id() {
+            let pid = pid.to_string();
+            let mut k = tokio::process::Command::new("taskkill");
+            k.args(["/PID", pid.as_str(), "/T", "/F"]);
+            k.creation_flags(0x0800_0000);
+            let _ = k.output().await;
+        }
+    }
+    let _ = child.start_kill();
+    let _ = child.wait().await;
+}
+
+/// Downloads into `tmp` as video.<ext>. Ok(true) = finished, Ok(false) = cancelled (paused).
+pub async fn download(
+    url: &str,
+    tmp: &Path,
+    token: &CancellationToken,
+    mut on_event: impl FnMut(Event),
+) -> Result<bool, String> {
+    let mut cmd = command();
+    cmd.args([
+        "--newline",
+        "--no-playlist",
+        "--no-mtime",
+        "-N",
+        "4",
+        "-f",
+        FORMAT,
+        "--merge-output-format",
+        "mp4",
+        "--progress-template",
+        PROGRESS,
+    ]);
+    let ffmpeg = crate::hls::find_ffmpeg();
+    if ffmpeg.is_absolute() {
+        cmd.arg("--ffmpeg-location").arg(&ffmpeg);
+    }
+    cmd.arg("-o").arg(tmp.join("video.%(ext)s"));
+    cmd.arg("--").arg(url);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd.spawn().map_err(spawn_error)?;
+    let stdout = child.stdout.take().ok_or("could not read yt-dlp's output")?;
+    let stderr = child.stderr.take().ok_or("could not read yt-dlp's output")?;
+
+    // keep stderr drained so yt-dlp never blocks on a full pipe
+    let err_task = tokio::spawn(async move {
+        let mut s = String::new();
+        let _ = BufReader::new(stderr).read_to_string(&mut s).await;
+        s
+    });
+
+    let mut lines = BufReader::new(stdout).lines();
+    // video and audio download one after the other; this adds them up
+    let (mut finished_bytes, mut last_dl, mut last_file) = (0u64, 0u64, String::new());
+
+    loop {
+        tokio::select! {
+            _ = token.cancelled() => {
+                kill_tree(&mut child).await;
+                err_task.abort();
+                return Ok(false);
+            }
+            line = lines.next_line() => match line {
+                Ok(Some(l)) => {
+                    if let Some(rest) = l.strip_prefix("MYIDM|") {
+                        let mut p = rest.splitn(5, '|');
+                        let dl = num(p.next());
+                        let total = num(p.next());
+                        let est = num(p.next());
+                        let speed = num(p.next());
+                        let file = p.next().unwrap_or("").to_string();
+
+                        if file != last_file {
+                            if !last_file.is_empty() {
+                                finished_bytes += last_dl;
+                            }
+                            last_file = file;
+                        }
+                        let dl = dl.unwrap_or(0.0) as u64;
+                        last_dl = dl;
+                        on_event(Event::Progress {
+                            downloaded: finished_bytes + dl,
+                            total: total.or(est).map(|t| finished_bytes + t as u64),
+                            speed: speed.unwrap_or(0.0) as u64,
+                        });
+                    } else if l.starts_with("[Merger]")
+                        || l.starts_with("[VideoRemuxer]")
+                        || l.starts_with("[VideoConvertor]")
+                        || l.starts_with("[Fixup")
+                    {
+                        on_event(Event::Processing);
+                    }
+                }
+                Ok(None) | Err(_) => break,
+            }
+        }
+    }
+
+    let status = child.wait().await.map_err(|e| e.to_string())?;
+    let err = err_task.await.unwrap_or_default();
+    if status.success() {
+        Ok(true)
+    } else {
+        Err(explain(&err))
+    }
+}
+
+/// After a successful run only the finished file is left (yt-dlp deletes its pieces).
+pub fn find_final(tmp: &Path) -> Option<PathBuf> {
+    let mut best: Option<(u64, PathBuf)> = None;
+    for e in std::fs::read_dir(tmp).ok()?.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if !name.starts_with("video.")
+            || name.ends_with(".part")
+            || name.ends_with(".ytdl")
+            || name.ends_with(".temp")
+        {
+            continue;
+        }
+        if let Ok(m) = e.metadata() {
+            if best.as_ref().map_or(true, |(s, _)| m.len() > *s) {
+                best = Some((m.len(), e.path()));
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}

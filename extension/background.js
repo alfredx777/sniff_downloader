@@ -1,5 +1,5 @@
 const DEFAULT_BASE = "http://127.0.0.1:17890";
-const STREAM_KINDS = ["hls"]; // "dash" joins in Step 7B
+const STREAM_KINDS = ["hls", "dash"];
 
 const SEGMENT_EXT = /\.(ts|m4s|m4f|cmfv|cmfa|mts)$/;
 const SEGMENT_CT = new Set(["video/mp2t", "video/iso.segment"]);
@@ -156,6 +156,9 @@ function addMedia(tabId, m) {
 chrome.webRequest.onHeadersReceived.addListener(
   (d) => {
     if (d.tabId < 0 || (d.statusCode !== 200 && d.statusCode !== 206)) return;
+    try {
+      if (new URL(d.url).hostname.endsWith(".googlevideo.com")) return;
+    } catch {}
     const header = (n) =>
       d.responseHeaders?.find((h) => h.name.toLowerCase() === n)?.value;
     const ct = (header("content-type") || "").split(";")[0].trim().toLowerCase();
@@ -200,6 +203,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           items: await mediaFor(tabId),
           streams: STREAM_KINDS,
         });
+      } else if (msg.type === "download-page") {
+        const res = await api("/api/add", {
+          method: "POST",
+          body: { url: msg.url, kind: "ytdlp" },
+        });
+        sendResponse({ ok: true, id: res.id });
       } else if (msg.type === "download") {
         const it = msg.item;
         const stream = it.kind === "hls" || it.kind === "dash";
