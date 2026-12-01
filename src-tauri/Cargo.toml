@@ -20,12 +20,14 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 reqwest = { version = "0.12", features = ["stream"] }
 futures-util = "0.3"
-tokio = { version = "1", features = ["fs", "io-util", "time", "macros", "rt"] }
+tokio = { version = "1", features = ["fs", "io-util", "time", "macros", "rt", "process"] }
 tokio-util = "0.7"
 rusqlite = { version = "0.32", features = ["bundled"] }
 axum = "0.7"
 rand = "0.8"
 percent-encoding = "2"
+aes = "0.8"
+cbc = "0.1"
 tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }

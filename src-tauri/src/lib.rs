@@ -1,5 +1,6 @@
 mod db;
 mod engine;
+mod hls;
 mod server;
 
 use tauri::Manager;

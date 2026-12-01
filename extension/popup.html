@@ -1,0 +1,25 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <h1>My IDM</h1>
+    <div id="status" class="status">Checking…</div>
+
+    <details id="pair">
+      <summary>Connection</summary>
+      <label>App address <input id="base" /></label>
+      <label>Token <input id="token" placeholder="Paste from the app's 🔌 Extension panel" /></label>
+      <button id="save" class="primary">Save</button>
+    </details>
+
+    <label class="check"><input type="checkbox" id="capture" /> Take over browser downloads</label>
+
+    <h2>Media on this page</h2>
+    <div id="list"></div>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

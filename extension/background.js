@@ -1,0 +1,223 @@
+const DEFAULT_BASE = "http://127.0.0.1:17890";
+const STREAM_KINDS = ["hls"]; // "dash" joins in Step 7B
+
+const SEGMENT_EXT = /\.(ts|m4s|m4f|cmfv|cmfa|mts)$/;
+const SEGMENT_CT = new Set(["video/mp2t", "video/iso.segment"]);
+const MIN_MEDIA_SIZE = 200_000; // ignore tiny fragments and ad pings
+const MAX_PER_TAB = 30;
+const CT_EXT = {
+  "video/mp4": ".mp4",
+  "video/webm": ".webm",
+  "video/x-matroska": ".mkv",
+  "audio/mpeg": ".mp3",
+  "audio/mp4": ".m4a",
+  "audio/ogg": ".ogg",
+  "audio/webm": ".weba",
+};
+
+// ---------- settings & app API ----------
+
+async function getSettings() {
+  return chrome.storage.local.get({ base: DEFAULT_BASE, token: "", capture: true });
+}
+
+async function api(path, { method = "GET", body } = {}) {
+  const { base, token } = await getSettings();
+  const res = await fetch(base + path, {
+    method,
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!res.ok) {
+    const e = await res.json().catch(() => ({}));
+    throw new Error(e.error || `App replied ${res.status}`);
+  }
+  return res.json();
+}
+
+async function status() {
+  const { base, token } = await getSettings();
+  try {
+    const ping = await fetch(base + "/api/ping");
+    if (!ping.ok) return { running: false, authed: false };
+    if (!token) return { running: true, authed: false };
+    const r = await fetch(base + "/api/downloads", {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return { running: true, authed: r.ok };
+  } catch {
+    return { running: false, authed: false };
+  }
+}
+
+async function cookieHeader(url) {
+  try {
+    const cookies = await chrome.cookies.getAll({ url });
+    return cookies.map((c) => `${c.name}=${c.value}`).join("; ");
+  } catch {
+    return "";
+  }
+}
+
+async function sendToApp({ url, filename, referer, kind }) {
+  const headers = { "User-Agent": navigator.userAgent };
+  const cookie = await cookieHeader(url);
+  if (cookie) headers.Cookie = cookie;
+  if (referer) {
+    headers.Referer = referer;
+    if (kind) {
+      try {
+        headers.Origin = new URL(referer).origin; // stream players fetch with CORS
+      } catch {}
+    }
+  }
+  return api("/api/add", { method: "POST", body: { url, filename, headers, kind } });
+}
+
+// ---------- capturing the browser's own downloads ----------
+
+async function maybeCapture(item) {
+  const { capture, token } = await getSettings();
+  const url = item.finalUrl || item.url;
+  if (!capture || !token || !/^https?:/i.test(url)) return;
+
+  const filename = (item.filename || "").split(/[\\/]/).pop() || undefined;
+  await sendToApp({ url, filename, referer: item.referrer || undefined });
+  // only reached if the app accepted it
+  await chrome.downloads.cancel(item.id);
+  await chrome.downloads.erase({ id: item.id });
+}
+
+chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
+  maybeCapture(item)
+    .catch(() => {}) // app closed or refused: let the browser download normally
+    .finally(() => suggest());
+  return true; // we answer asynchronously
+});
+
+// ---------- media sniffing ----------
+
+function nameFromUrl(url) {
+  try {
+    return decodeURIComponent(new URL(url).pathname.split("/").pop() || "");
+  } catch {
+    return "";
+  }
+}
+
+function classify(url, contentType) {
+  const ct = (contentType || "").split(";")[0].trim().toLowerCase();
+  let path = "";
+  try {
+    path = new URL(url).pathname.toLowerCase();
+  } catch {
+    return null;
+  }
+  if (SEGMENT_EXT.test(path) || SEGMENT_CT.has(ct)) return null;
+  if (
+    path.endsWith(".m3u8") ||
+    ["application/vnd.apple.mpegurl", "application/x-mpegurl", "audio/mpegurl"].includes(ct)
+  )
+    return "hls";
+  if (path.endsWith(".mpd") || ct === "application/dash+xml") return "dash";
+  if (ct.startsWith("video/") || /\.(mp4|m4v|webm|mkv|mov|avi|flv)$/.test(path)) return "video";
+  if (ct.startsWith("audio/") || /\.(mp3|m4a|flac|ogg|opus|wav)$/.test(path)) return "audio";
+  return null;
+}
+
+// storage writes are queued so simultaneous requests can't overwrite each other
+let chain = Promise.resolve();
+const enqueue = (fn) => (chain = chain.then(fn).catch(() => {}));
+
+function addMedia(tabId, m) {
+  enqueue(async () => {
+    const key = "media:" + tabId;
+    const list = (await chrome.storage.session.get(key))[key] || [];
+    if (list.some((x) => x.url === m.url)) return;
+
+    let name = nameFromUrl(m.url);
+    const generic = m.kind === "hls" || m.kind === "dash";
+    if (generic || !/\.[a-z0-9]{2,5}$/i.test(name)) {
+      const tab = await chrome.tabs.get(tabId).catch(() => null);
+      const title =
+        (tab?.title || "video").replace(/[\\/:*?"<>|]+/g, " ").trim().slice(0, 100) || "video";
+      const ext = m.kind === "hls" ? ".m3u8" : m.kind === "dash" ? ".mpd" : CT_EXT[m.ct] || "";
+      name = title + ext;
+    }
+
+    list.push({ ...m, name });
+    if (list.length > MAX_PER_TAB) list.shift();
+    await chrome.storage.session.set({ [key]: list });
+    chrome.action.setBadgeBackgroundColor({ tabId, color: "#2563eb" });
+    chrome.action.setBadgeText({ tabId, text: String(list.length) });
+  });
+}
+
+chrome.webRequest.onHeadersReceived.addListener(
+  (d) => {
+    if (d.tabId < 0 || (d.statusCode !== 200 && d.statusCode !== 206)) return;
+    const header = (n) =>
+      d.responseHeaders?.find((h) => h.name.toLowerCase() === n)?.value;
+    const ct = (header("content-type") || "").split(";")[0].trim().toLowerCase();
+    const kind = classify(d.url, ct);
+    if (!kind) return;
+
+    const range = header("content-range");
+    const size = range ? Number(range.split("/")[1]) : Number(header("content-length"));
+    const known = Number.isFinite(size) && size > 0;
+    if ((kind === "video" || kind === "audio") && known && size < MIN_MEDIA_SIZE) return;
+
+    addMedia(d.tabId, { url: d.url, kind, ct, size: known ? size : 0, time: Date.now() });
+  },
+  { urls: ["<all_urls>"], types: ["media", "xmlhttprequest", "other"] },
+  ["responseHeaders"]
+);
+
+chrome.webNavigation.onCommitted.addListener((d) => {
+  if (d.frameId !== 0) return;
+  enqueue(() => chrome.storage.session.remove("media:" + d.tabId));
+  chrome.action.setBadgeText({ tabId: d.tabId, text: "" });
+});
+chrome.tabs.onRemoved.addListener((id) => {
+  enqueue(() => chrome.storage.session.remove("media:" + id));
+});
+
+async function mediaFor(tabId) {
+  if (tabId == null) return [];
+  const key = "media:" + tabId;
+  return (await chrome.storage.session.get(key))[key] || [];
+}
+
+// ---------- messages from the popup and the page button ----------
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  (async () => {
+    try {
+      if (msg.type === "media") {
+        const tabId = msg.tabId ?? sender.tab?.id;
+        sendResponse({
+          ...(await status()),
+          items: await mediaFor(tabId),
+          streams: STREAM_KINDS,
+        });
+      } else if (msg.type === "download") {
+        const it = msg.item;
+        const stream = it.kind === "hls" || it.kind === "dash";
+        if (stream && !STREAM_KINDS.includes(it.kind)) {
+          throw new Error("DASH downloads arrive in the next step");
+        }
+        const referer = msg.referer || sender.tab?.url;
+        const res = await sendToApp({
+          url: it.url,
+          filename: it.name,
+          referer,
+          kind: stream ? it.kind : undefined,
+        });
+        sendResponse({ ok: true, id: res.id });
+      }
+    } catch (e) {
+      sendResponse({ error: String(e.message || e) });
+    }
+  })();
+  return true;
+});

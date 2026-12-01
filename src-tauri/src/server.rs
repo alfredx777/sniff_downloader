@@ -33,6 +33,7 @@ struct AddReq {
     filename: Option<String>,
     #[serde(default)]
     headers: HashMap<String, String>,
+    kind: Option<String>,
 }
 
 #[tauri::command]
@@ -139,7 +140,7 @@ async fn add(State(st): State<AppState>, Json(req): Json<AddReq>) -> Response {
         .filter(|f| !f.trim().is_empty())
         .unwrap_or_else(|| name_from_url(&url));
 
-    match engine::add_download(&st.app, url.to_string(), filename, req.headers).await {
+    match engine::add_download(&st.app, url.to_string(), filename, req.headers, req.kind).await {
         Ok(id) => Json(json!({ "id": id })).into_response(),
         Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))).into_response(),
     }

@@ -11,6 +11,7 @@ pub struct DownloadRow {
     pub ranged: bool,
     pub status: String,
     pub headers: std::collections::HashMap<String, String>,
+    pub kind: Option<String>,
     pub segments: Vec<(u64, u64, u64)>, // (start, end, done)
 }
 
@@ -41,6 +42,8 @@ impl Db {
         // upgrade older databases; fails harmlessly if the column already exists
         conn.execute("ALTER TABLE downloads ADD COLUMN headers TEXT", [])
             .ok();
+        conn.execute("ALTER TABLE downloads ADD COLUMN kind TEXT", [])
+            .ok();
         Ok(Self(Mutex::new(conn)))
     }
 
@@ -52,18 +55,20 @@ impl Db {
         ranged: bool,
         segments: &[(u64, u64)],
         headers: &std::collections::HashMap<String, String>,
+        kind: &str,
     ) -> rusqlite::Result<u32> {
         let mut conn = self.0.lock().unwrap();
         let tx = conn.transaction()?;
         tx.execute(
-            "INSERT INTO downloads (url, path, total, ranged, status, headers)
-             VALUES (?1, ?2, ?3, ?4, 'downloading', ?5)",
+            "INSERT INTO downloads (url, path, total, ranged, status, headers, kind)
+             VALUES (?1, ?2, ?3, ?4, 'downloading', ?5, ?6)",
             params![
                 url,
                 path,
                 total.map(|t| t as i64),
                 ranged as i64,
-                serde_json::to_string(headers).unwrap_or_default()
+                serde_json::to_string(headers).unwrap_or_default(),
+                kind
             ],
         )?;
         let id = tx.last_insert_rowid();
@@ -105,7 +110,7 @@ impl Db {
     pub fn load_all(&self) -> rusqlite::Result<Vec<DownloadRow>> {
         let conn = self.0.lock().unwrap();
         let mut stmt =
-            conn.prepare("SELECT id, url, path, total, ranged, status, headers FROM downloads ORDER BY id")?;
+            conn.prepare("SELECT id, url, path, total, ranged, status, headers, kind FROM downloads ORDER BY id")?;
         let mut rows: Vec<DownloadRow> = stmt
             .query_map([], |r| {
                 Ok(DownloadRow {
@@ -119,6 +124,7 @@ impl Db {
                         .get::<_, Option<String>>(6)?
                         .and_then(|s| serde_json::from_str(&s).ok())
                         .unwrap_or_default(),
+                    kind: r.get(7)?,
                     segments: Vec::new(),
                 })
             })?

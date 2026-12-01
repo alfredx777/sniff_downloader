@@ -1,4 +1,5 @@
 use crate::db::Db;
+use crate::hls::{self, StreamState};
 use futures_util::StreamExt;
 use reqwest::{header, Client, StatusCode};
 use serde::Serialize;
@@ -52,6 +53,7 @@ struct Job {
     token: Mutex<CancellationToken>,
     running: AtomicBool,
     status: Mutex<String>,
+    stream: Option<Arc<StreamState>>,
 }
 
 impl Job {
@@ -70,6 +72,9 @@ impl Job {
     }
 
     fn downloaded(&self) -> u64 {
+        if let Some(s) = &self.stream {
+            return s.bytes.load(Ordering::Relaxed);
+        }
         self.segments
             .iter()
             .map(|s| s.done.load(Ordering::Relaxed))
@@ -81,7 +86,10 @@ impl Job {
             id: self.id,
             name: self.name(),
             downloaded: self.downloaded(),
-            total: self.total,
+            total: match &self.stream {
+                Some(s) => s.estimate(),
+                None => self.total,
+            },
             speed,
             status: self.status.lock().unwrap().clone(),
         }
@@ -138,7 +146,11 @@ fn schedule(app: &AppHandle) {
         active += 1;
         let token = CancellationToken::new();
         *job.token.lock().unwrap() = token.clone();
-        tauri::async_runtime::spawn(run_job(app.clone(), job, token));
+        if job.stream.is_some() {
+            tauri::async_runtime::spawn(run_stream_job(app.clone(), job, token));
+        } else {
+            tauri::async_runtime::spawn(run_job(app.clone(), job, token));
+        }
     }
 }
 
@@ -394,7 +406,213 @@ pub async fn start_download(
     url: String,
     filename: String,
 ) -> Result<u32, String> {
-    add_download(&app, url, filename, HashMap::new()).await
+    add_download(&app, url, filename, HashMap::new(), None).await
+}
+
+// ---------- HLS streams ----------
+
+const STREAM_WORKERS: usize = 8;
+
+enum StreamEnd {
+    Done,
+    Paused,
+}
+
+async fn add_stream(
+    app: &AppHandle,
+    url: String,
+    filename: String,
+    headers: HashMap<String, String>,
+) -> Result<u32, String> {
+    let state = app.state::<Downloads>();
+    let db = app.state::<Db>();
+    let dir = app.path().download_dir().map_err(|e| e.to_string())?;
+
+    // streams always end up as .mp4
+    let mut name = filename.trim().to_string();
+    if name.to_ascii_lowercase().ends_with(".m3u8") {
+        name.truncate(name.len() - 5);
+    }
+    if !name.to_ascii_lowercase().ends_with(".mp4") {
+        name.push_str(".mp4");
+    }
+    let path = unique_path(&dir, &name);
+
+    let client = make_client(&headers)?;
+    // fail early (live stream, DRM, bad link) before anything is created
+    let plan = hls::build_plan(&client, &url).await?;
+
+    let id = db
+        .insert_download(&url, &path.to_string_lossy(), None, false, &[], &headers, "hls")
+        .map_err(|e| e.to_string())?;
+
+    let st = Arc::new(StreamState::new(dir.join(format!(".myidm-{id}"))));
+    st.total
+        .store(plan.items().len() as u64, Ordering::Relaxed);
+    *st.plan.lock().unwrap() = Some(plan);
+
+    let job = Arc::new(Job {
+        id,
+        url,
+        path,
+        total: None,
+        ranged: false,
+        segments: Vec::new(),
+        client,
+        token: Mutex::new(CancellationToken::new()),
+        running: AtomicBool::new(false),
+        status: Mutex::new("queued".to_string()),
+        stream: Some(st),
+    });
+    state.jobs.lock().unwrap().insert(id, job.clone());
+    emit(app, &job, 0);
+    schedule(app);
+    Ok(id)
+}
+
+async fn fetch_item(
+    client: &Client,
+    plan: &hls::Plan,
+    st: &StreamState,
+    it: hls::Item,
+) -> Result<(), String> {
+    let mut attempt = 0u64;
+    loop {
+        match hls::fetch_segment(client, plan, &it).await {
+            Ok(data) => {
+                // write under a temporary name so a half-written file never counts as done
+                let part = st.tmp.join(format!("{}.part", it.file));
+                tokio::fs::write(&part, &data)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                tokio::fs::rename(&part, st.tmp.join(&it.file))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                st.bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
+                st.done.fetch_add(1, Ordering::Relaxed);
+                return Ok(());
+            }
+            Err(e) => {
+                attempt += 1;
+                if attempt > 3 {
+                    return Err(e);
+                }
+                tokio::time::sleep(Duration::from_secs(2 * attempt)).await;
+            }
+        }
+    }
+}
+
+async fn stream_download(
+    app: &AppHandle,
+    job: &Arc<Job>,
+    st: &Arc<StreamState>,
+    token: &CancellationToken,
+) -> Result<StreamEnd, String> {
+    // the first run reuses the plan made when the download was added
+    let cached = st.plan.lock().unwrap().take();
+    let plan = Arc::new(match cached {
+        Some(p) => p,
+        None => hls::build_plan(&job.client, &job.url).await?,
+    });
+    tokio::fs::create_dir_all(&st.tmp)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    // skip segments that are already on disk (resume)
+    let items = plan.items();
+    st.total.store(items.len() as u64, Ordering::Relaxed);
+    let (mut bytes, mut done) = (0u64, 0u64);
+    let mut todo = Vec::new();
+    for it in items {
+        match std::fs::metadata(st.tmp.join(&it.file)) {
+            Ok(m) => {
+                bytes += m.len();
+                done += 1;
+            }
+            Err(_) => todo.push(it),
+        }
+    }
+    st.bytes.store(bytes, Ordering::Relaxed);
+    st.done.store(done, Ordering::Relaxed);
+
+    let mut error: Option<String> = None;
+    let mut paused = false;
+    {
+        let mut results = futures_util::stream::iter(todo)
+            .map(|it| {
+                let client = job.client.clone();
+                let plan = plan.clone();
+                let st = st.clone();
+                async move { fetch_item(&client, &plan, &st, it).await }
+            })
+            .buffer_unordered(STREAM_WORKERS);
+
+        let mut ticker = tokio::time::interval(Duration::from_millis(250));
+        let mut last_bytes = st.bytes.load(Ordering::Relaxed);
+        let mut last_time = Instant::now();
+
+        loop {
+            tokio::select! {
+                _ = token.cancelled() => { paused = true; break; }
+                r = results.next() => match r {
+                    None => break,
+                    Some(Ok(())) => {}
+                    Some(Err(e)) => { error = Some(e); break; }
+                },
+                _ = ticker.tick() => {
+                    let now = st.bytes.load(Ordering::Relaxed);
+                    let secs = last_time.elapsed().as_secs_f64().max(0.001);
+                    let speed = (now.saturating_sub(last_bytes) as f64 / secs) as u64;
+                    last_bytes = now;
+                    last_time = Instant::now();
+                    emit(app, job, speed);
+                }
+            }
+        }
+    } // leaving this block drops the stream, which cancels in-flight requests
+
+    if let Some(e) = error {
+        return Err(e);
+    }
+    if paused {
+        return Ok(StreamEnd::Paused);
+    }
+
+    // all segments are on disk: join them into one playable file
+    *job.status.lock().unwrap() = "processing".to_string();
+    emit(app, job, 0);
+
+    let mut inputs = Vec::new();
+    for ti in 0..plan.tracks.len() {
+        inputs.push(hls::concat_track(&plan, ti, &st.tmp).await?);
+    }
+    hls::mux(&inputs, &job.path).await?;
+
+    let size = std::fs::metadata(&job.path).map(|m| m.len()).unwrap_or(0);
+    std::fs::remove_dir_all(&st.tmp).ok();
+    st.bytes.store(size, Ordering::Relaxed);
+    st.done.store(1, Ordering::Relaxed);
+    st.total.store(1, Ordering::Relaxed);
+    Ok(StreamEnd::Done)
+}
+
+async fn run_stream_job(app: AppHandle, job: Arc<Job>, token: CancellationToken) {
+    let st = job.stream.clone().expect("stream job");
+    *job.status.lock().unwrap() = "downloading".to_string();
+    emit(&app, &job, 0);
+
+    let status = match stream_download(&app, &job, &st, &token).await {
+        Ok(StreamEnd::Done) => "done".to_string(),
+        Ok(StreamEnd::Paused) => "paused".to_string(),
+        Err(e) => format!("error: {e}"),
+    };
+
+    *job.status.lock().unwrap() = status.clone();
+    job.running.store(false, Ordering::SeqCst);
+    app.state::<Db>().save_progress(job.id, &status, &[]).ok();
+    emit(&app, &job, 0);
+    schedule(&app);
 }
 
 /// Shared by the UI command and the local HTTP server.
@@ -403,7 +621,17 @@ pub async fn add_download(
     url: String,
     filename: String,
     headers: HashMap<String, String>,
+    kind: Option<String>,
 ) -> Result<u32, String> {
+    let path_lc = reqwest::Url::parse(&url)
+        .map(|u| u.path().to_ascii_lowercase())
+        .unwrap_or_default();
+    if kind.as_deref() == Some("dash") || path_lc.ends_with(".mpd") {
+        return Err("DASH streams arrive in the next step".into());
+    }
+    if kind.as_deref() == Some("hls") || path_lc.ends_with(".m3u8") {
+        return add_stream(app, url, filename, headers).await;
+    }
     let state = app.state::<Downloads>();
     let db = app.state::<Db>();
     let dir = app.path().download_dir().map_err(|e| e.to_string())?;
@@ -429,7 +657,7 @@ pub async fn add_download(
 
     let ranges: Vec<(u64, u64)> = segments.iter().map(|s| (s.start, s.end)).collect();
     let id = db
-        .insert_download(&url, &path.to_string_lossy(), total, ranged, &ranges, &headers)
+        .insert_download(&url, &path.to_string_lossy(), total, ranged, &ranges, &headers, "file")
         .map_err(|e| e.to_string())?;
 
     let job = Arc::new(Job {
@@ -443,6 +671,7 @@ pub async fn add_download(
         token: Mutex::new(CancellationToken::new()),
         running: AtomicBool::new(false),
         status: Mutex::new("queued".to_string()),
+        stream: None,
     });
     state.jobs.lock().unwrap().insert(id, job.clone());
 
@@ -482,7 +711,7 @@ pub fn resume_download(
     }
 
     // if the file was deleted while paused, the saved progress is useless
-    if !job.path.exists() {
+    if job.stream.is_none() && !job.path.exists() {
         for s in &job.segments {
             s.done.store(0, Ordering::Relaxed);
         }
@@ -525,6 +754,9 @@ pub async fn delete_download(
     }
 
     db.delete_download(id).map_err(|e| e.to_string())?;
+    if let Some(s) = &job.stream {
+        std::fs::remove_dir_all(&s.tmp).ok();
+    }
     if delete_file {
         std::fs::remove_file(&job.path).ok();
     }
@@ -584,6 +816,19 @@ pub fn restore_downloads(app: &AppHandle) {
             })
             .collect();
         let status = if row.status == "done" { "done" } else { "paused" };
+        let stream = if row.kind.as_deref() == Some("hls") {
+            let dir = Path::new(&row.path)
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or_default();
+            Some(Arc::new(StreamState::restore(
+                dir.join(format!(".myidm-{}", row.id)),
+                Path::new(&row.path),
+                status == "done",
+            )))
+        } else {
+            None
+        };
         let job = Arc::new(Job {
             id: row.id,
             url: row.url,
@@ -598,6 +843,7 @@ pub fn restore_downloads(app: &AppHandle) {
             token: Mutex::new(CancellationToken::new()),
             running: AtomicBool::new(false),
             status: Mutex::new(status.to_string()),
+            stream,
         });
         state.jobs.lock().unwrap().insert(row.id, job);
     }
