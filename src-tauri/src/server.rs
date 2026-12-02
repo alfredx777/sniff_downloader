@@ -1,7 +1,7 @@
 use crate::engine;
 use axum::{
     extract::{Path, Request, State},
-    http::{header, StatusCode},
+    http::{header, HeaderMap, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -10,21 +10,37 @@ use axum::{
 use rand::{distributions::Alphanumeric, Rng};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::{collections::HashMap, sync::Arc};
-use tauri::{AppHandle, Manager};
+use std::{collections::HashMap, sync::{Arc, Mutex}, time::{SystemTime, UNIX_EPOCH}};
+use tauri::{AppHandle, Emitter, Manager};
 
 pub const PORT: u16 = 17890;
 
 #[derive(Clone, Serialize)]
-pub struct Pairing {
-    pub port: u16,
-    pub token: String,
+pub struct PairingRequestInfo { pub id: String, pub origin: String, pub name: String, pub expires_at: u64 }
+
+#[derive(Clone)]
+struct PendingPairing { info: PairingRequestInfo, decision: PairDecision }
+#[derive(Clone, PartialEq)]
+enum PairDecision { Pending, Approved, Denied }
+
+#[derive(Clone)]
+pub struct PairingState { token: Arc<String>, requests: Arc<Mutex<HashMap<String, PendingPairing>>> }
+
+impl PairingState {
+    fn active(&self) -> Vec<PairingRequestInfo> {
+        let now = now_ms();
+        let mut requests = self.requests.lock().unwrap();
+        requests.retain(|_, r| r.info.expires_at > now);
+        requests.values().filter(|r| r.decision == PairDecision::Pending).map(|r| r.info.clone()).collect()
+    }
 }
+
+fn now_ms() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64 }
 
 #[derive(Clone)]
 struct AppState {
     app: AppHandle,
-    token: Arc<String>,
+    pairing: PairingState,
 }
 
 #[derive(Deserialize)]
@@ -40,8 +56,16 @@ struct AddReq {
 }
 
 #[tauri::command]
-pub fn get_pairing(p: tauri::State<'_, Pairing>) -> Pairing {
-    p.inner().clone()
+pub fn list_pairing_requests(p: tauri::State<'_, PairingState>) -> Vec<PairingRequestInfo> { p.active() }
+
+#[tauri::command]
+pub fn decide_pairing_request(p: tauri::State<'_, PairingState>, id: String, approve: bool) -> Result<(), String> {
+    let mut requests = p.requests.lock().map_err(|_| "pairing state unavailable")?;
+    let request = requests.get_mut(&id).ok_or("pairing request expired")?;
+    if request.info.expires_at <= now_ms() { requests.remove(&id); return Err("pairing request expired".into()); }
+    if request.decision != PairDecision::Pending { return Err("pairing request already handled".into()); }
+    request.decision = if approve { PairDecision::Approved } else { PairDecision::Denied };
+    Ok(())
 }
 
 fn load_token(path: &std::path::Path) -> String {
@@ -100,27 +124,75 @@ async fn guard(State(st): State<AppState>, req: Request, next: Next) -> Response
             h == format!("127.0.0.1:{PORT}") || h == format!("localhost:{PORT}")
         });
 
-    // Web pages always send an Origin. Only browser extensions may call us.
+    let pairing_route = req.uri().path() == "/api/pair" || req.uri().path().starts_with("/api/pair/");
+    let pairing_status_route = req.uri().path().starts_with("/api/pair/");
+
+    // Web pages always send an Origin. Extension status polls can omit it or
+    // send `null`; those polls are authorized by their random, short-lived ID.
     let origin_ok = headers
         .get(header::ORIGIN)
         .and_then(|v| v.to_str().ok())
         .map_or(true, |o| {
-            o.starts_with("chrome-extension://") || o.starts_with("moz-extension://")
+            o.starts_with("chrome-extension://")
+                || o.starts_with("moz-extension://")
+                || (pairing_status_route && o == "null")
         });
 
     let token_ok = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
-        .map_or(false, |t| ct_eq(t, &st.token));
+        .map_or(false, |t| ct_eq(t, &st.pairing.token));
 
     if !host_ok || !origin_ok {
         return StatusCode::FORBIDDEN.into_response();
     }
-    if req.uri().path() != "/api/ping" && !token_ok {
+    if req.uri().path() != "/api/ping" && !pairing_route && !token_ok {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     next.run(req).await
+}
+
+#[derive(Deserialize)]
+struct PairRequest { name: Option<String> }
+
+async fn request_pair(State(st): State<AppState>, headers: HeaderMap, Json(body): Json<PairRequest>) -> Response {
+    let origin = match headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+        Some(o) if o.starts_with("chrome-extension://") || o.starts_with("moz-extension://") => o.to_string(),
+        _ => return StatusCode::FORBIDDEN.into_response(),
+    };
+    let now = now_ms();
+    let mut requests = st.pairing.requests.lock().unwrap();
+    requests.retain(|_, r| r.info.expires_at > now);
+    let info = if let Some(existing) = requests.values().find(|r| r.info.origin == origin && r.decision == PairDecision::Pending) {
+        existing.info.clone()
+    } else {
+        let id: String = rand::thread_rng().sample_iter(&Alphanumeric).take(48).map(char::from).collect();
+        let info = PairingRequestInfo { id: id.clone(), origin, name: body.name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "Browser extension".into()), expires_at: now + 180_000 };
+        requests.insert(id, PendingPairing { info: info.clone(), decision: PairDecision::Pending });
+        info
+    };
+    drop(requests);
+    let _ = st.app.emit("extension-pairing-request", info.clone());
+    if let Some(window) = st.app.get_webview_window("main") { let _ = window.show(); let _ = window.set_focus(); }
+    Json(json!({"id": info.id, "expires_at": info.expires_at})).into_response()
+}
+
+async fn pair_status(State(st): State<AppState>, Path(id): Path<String>, headers: HeaderMap) -> Response {
+    let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
+    let mut requests = st.pairing.requests.lock().unwrap();
+    let Some(request) = requests.get(&id) else { return Json(json!({"status":"expired"})).into_response() };
+    if request.info.expires_at <= now_ms() { requests.remove(&id); return Json(json!({"status":"expired"})).into_response(); }
+    // The unguessable pairing ID is the poll capability. When Chrome includes
+    // an Origin, also bind it to the origin that asked for approval.
+    if let Some(origin) = origin.filter(|origin| *origin != "null") {
+        if request.info.origin != origin { return StatusCode::FORBIDDEN.into_response(); }
+    }
+    match &request.decision {
+        PairDecision::Pending => Json(json!({"status":"pending"})).into_response(),
+        PairDecision::Denied => Json(json!({"status":"denied"})).into_response(),
+        PairDecision::Approved => Json(json!({"status":"approved", "token": st.pairing.token.as_str()})).into_response(),
+    }
 }
 
 async fn ping() -> Json<serde_json::Value> {
@@ -190,17 +262,17 @@ async fn resume(State(st): State<AppState>, Path(id): Path<u32>) -> Response {
 pub fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let dir = app.path().app_data_dir()?;
     let token = load_token(&dir.join("token.txt"));
-    app.manage(Pairing {
-        port: PORT,
-        token: token.clone(),
-    });
+    let pairing = PairingState { token: Arc::new(token), requests: Arc::new(Mutex::new(HashMap::new())) };
+    app.manage(pairing.clone());
 
     let st = AppState {
         app: app.clone(),
-        token: Arc::new(token),
+        pairing,
     };
     let router = Router::new()
         .route("/api/ping", get(ping))
+        .route("/api/pair", post(request_pair))
+        .route("/api/pair/:id", get(pair_status))
         .route("/api/add", post(add))
         .route("/api/downloads", get(list))
         .route("/api/download-folder", get(download_folder))

@@ -18,8 +18,48 @@ const CT_EXT = {
 // ---------- settings & app API ----------
 
 async function getSettings() {
-  return chrome.storage.local.get({ base: DEFAULT_BASE, token: "", capture: true });
+  return chrome.storage.local.get({ base: DEFAULT_BASE, token: "", capture: true, pairingId: "" });
 }
+
+const PAIR_ALARM = "my-idm-pairing";
+
+async function checkPairing() {
+  const { base, pairingId } = await getSettings();
+  if (!pairingId) { await chrome.alarms.clear(PAIR_ALARM); return; }
+  try {
+    const response = await fetch(`${base}/api/pair/${encodeURIComponent(pairingId)}`);
+    if (!response.ok) throw new Error(`My IDM pairing check failed (${response.status})`);
+    const result = await response.json();
+    if (result.status === "approved" && result.token) {
+      await chrome.storage.local.set({ token: result.token, pairingId: "", pairingError: "", pairingResult: "connected" });
+      await chrome.alarms.clear(PAIR_ALARM);
+    } else if (result.status === "denied" || result.status === "expired") {
+      await chrome.storage.local.set({ pairingId: "", pairingError: "", pairingResult: result.status });
+      await chrome.alarms.clear(PAIR_ALARM);
+    } else {
+      await chrome.storage.local.set({ pairingError: "" });
+    }
+  } catch (error) {
+    await chrome.storage.local.set({ pairingError: String(error.message || error) });
+  }
+}
+
+async function startPairing() {
+  const { base } = await getSettings();
+  const response = await fetch(`${base}/api/pair`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: chrome.runtime.getManifest().name }),
+  });
+  if (!response.ok) throw new Error(response.status === 403 ? "Could not verify the extension origin" : "Could not reach My IDM");
+  const { id } = await response.json();
+  await chrome.storage.local.set({ pairingId: id, pairingError: "", pairingResult: "waiting" });
+  await chrome.alarms.create(PAIR_ALARM, { periodInMinutes: 0.5 });
+  await checkPairing();
+}
+
+chrome.alarms.onAlarm.addListener((alarm) => { if (alarm.name === PAIR_ALARM) checkPairing(); });
+chrome.runtime.onStartup.addListener(checkPairing);
+chrome.runtime.onInstalled.addListener(checkPairing);
 
 async function api(path, { method = "GET", body } = {}) {
   const { base, token } = await getSettings();
@@ -232,7 +272,14 @@ async function mediaFor(tabId) {
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
     try {
-      if (msg.type === "media") {
+      if (msg.type === "pair") {
+        await startPairing();
+        sendResponse({ ok: true });
+      } else if (msg.type === "pair-status") {
+        await checkPairing();
+        const { token, pairingId, pairingError, pairingResult } = await chrome.storage.local.get({ token: "", pairingId: "", pairingError: "", pairingResult: "" });
+        sendResponse({ connected: !!token, waiting: !!pairingId, error: pairingError, result: pairingResult });
+      } else if (msg.type === "media") {
         const tabId = msg.tabId ?? sender.tab?.id;
         sendResponse({
           ...(await status()),

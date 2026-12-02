@@ -95,7 +95,8 @@ pub fn run() {
             engine::delete_download,
             engine::open_download,
             engine::reveal_download,
-            server::get_pairing,
+            server::list_pairing_requests,
+            server::decide_pairing_request,
             settings::get_settings,
             settings::set_settings,
             settings::choose_folder
