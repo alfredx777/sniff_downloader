@@ -14,6 +14,22 @@ const FORMAT: &str =
 /// One easy-to-parse line per progress update.
 const PROGRESS: &str = "download:MYIDM|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.filename)s";
 
+/// yt-dlp format choice capped at `max_height` pixels (0 = default).
+/// Up to 1080p it prefers H.264/AAC, which plays everywhere. Above that, YouTube only
+/// offers VP9/AV1, so it takes the best of whatever fits.
+pub fn format_for(max_height: u32) -> String {
+    if max_height == 0 {
+        return FORMAT.to_string();
+    }
+    let h = format!("[height<=?{max_height}]");
+    if max_height > 1080 {
+        return format!("bv*{h}+ba/b{h}");
+    }
+    format!(
+        "bv*{h}[vcodec^=avc1]+ba[acodec^=mp4a]/bv*{h}[ext=mp4]+ba[ext=m4a]/b{h}[ext=mp4]/bv*{h}+ba/b{h}"
+    )
+}
+
 pub struct Info {
     pub title: String,
     pub ext: String,
@@ -138,9 +154,19 @@ fn size_of(f: &Value) -> Option<u64> {
 }
 
 /// Asks yt-dlp what this link is (title, size, container). Can take a few seconds.
-pub async fn probe(url: &str) -> Result<Info, String> {
+pub async fn probe(url: &str, max_height: u32) -> Result<Info, String> {
     let mut cmd = command();
-    cmd.args(["-J", "--no-playlist", "-f", FORMAT, "--"]).arg(url);
+    let fmt = format_for(max_height);
+    cmd.args([
+        "-J",
+        "--no-playlist",
+        "-f",
+        fmt.as_str(),
+        "--merge-output-format",
+        "mp4",
+        "--",
+    ])
+    .arg(url);
 
     let out = tokio::time::timeout(Duration::from_secs(120), cmd.output())
         .await
@@ -208,8 +234,10 @@ pub async fn download(
     url: &str,
     tmp: &Path,
     token: &CancellationToken,
+    max_height: u32,
     mut on_event: impl FnMut(Event),
 ) -> Result<bool, String> {
+    let fmt = format_for(max_height);
     let mut cmd = command();
     cmd.args([
         "--newline",
@@ -219,11 +247,17 @@ pub async fn download(
         "4",
         "-f",
         FORMAT,
-        "--merge-output-format",
+            "-f",
+        fmt.as_str(),
+        "--merge-output-format",    "--merge-output-format",
         "mp4",
         "--progress-template",
         PROGRESS,
     ]);
+    let limit = crate::settings::SPEED_LIMIT.load(std::sync::atomic::Ordering::Relaxed);
+    if limit > 0 {
+        cmd.arg("--limit-rate").arg(limit.to_string());
+    }
     let ffmpeg = crate::hls::find_ffmpeg();
     if ffmpeg.is_absolute() {
         cmd.arg("--ffmpeg-location").arg(&ffmpeg);

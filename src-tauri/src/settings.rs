@@ -1,0 +1,136 @@
+use serde::{Deserialize, Serialize};
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex, OnceLock, RwLock,
+    },
+    time::{Duration, Instant},
+};
+use tauri::{AppHandle, Manager};
+
+/// Global speed limit in bytes per second (0 = unlimited). Every download reads it.
+pub static SPEED_LIMIT: AtomicU64 = AtomicU64::new(0);
+static NEXT_SLOT: OnceLock<Mutex<Instant>> = OnceLock::new();
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub download_dir: Option<String>,
+    pub max_active: u32,
+    pub connections: u32,
+    pub speed_limit_kbps: u64,
+    pub max_height: u32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            download_dir: None,
+            max_active: 3,
+            connections: 8,
+            speed_limit_kbps: 0,
+            max_height: 1080,
+        }
+    }
+}
+
+pub struct SettingsState {
+    cfg: RwLock<Settings>,
+    path: PathBuf,
+}
+
+impl SettingsState {
+    pub fn load(path: &Path) -> Self {
+        let cfg: Settings = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        SPEED_LIMIT.store(cfg.speed_limit_kbps.saturating_mul(1024), Ordering::Relaxed);
+        Self {
+            cfg: RwLock::new(cfg),
+            path: path.to_path_buf(),
+        }
+    }
+
+    pub fn get(&self) -> Settings {
+        self.cfg.read().unwrap().clone()
+    }
+}
+
+/// The folder new downloads go to: the one from settings, else the system Downloads folder.
+pub fn download_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let cfg = app.state::<SettingsState>().get();
+    if let Some(d) = cfg
+        .download_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+    {
+        let p = PathBuf::from(d);
+        std::fs::create_dir_all(&p)
+            .map_err(|e| format!("can't use the download folder: {e}"))?;
+        return Ok(p);
+    }
+    app.path().download_dir().map_err(|e| e.to_string())
+}
+
+/// Called after every chunk: sleeps just long enough to keep ALL downloads together under the limit.
+pub async fn throttle(bytes: u64) {
+    let limit = SPEED_LIMIT.load(Ordering::Relaxed);
+    if limit == 0 || bytes == 0 {
+        return;
+    }
+    let start = {
+        let slot = NEXT_SLOT.get_or_init(|| Mutex::new(Instant::now()));
+        let mut next = slot.lock().unwrap();
+        let now = Instant::now();
+        let start = if *next > now { *next } else { now };
+        *next = start + Duration::from_secs_f64(bytes as f64 / limit as f64);
+        start
+    };
+    tokio::time::sleep_until(tokio::time::Instant::from_std(start)).await;
+}
+
+#[tauri::command]
+pub fn get_settings(state: tauri::State<'_, SettingsState>) -> Settings {
+    state.get()
+}
+
+#[tauri::command]
+pub fn set_settings(
+    app: AppHandle,
+    state: tauri::State<'_, SettingsState>,
+    settings: Settings,
+) -> Result<(), String> {
+    let mut s = settings;
+    s.max_active = s.max_active.clamp(1, 8);
+    s.connections = s.connections.clamp(1, 16);
+    s.speed_limit_kbps = s.speed_limit_kbps.min(10_000_000);
+    if ![360, 480, 720, 1080, 1440, 2160].contains(&s.max_height) {
+        s.max_height = 1080;
+    }
+    s.download_dir = s
+        .download_dir
+        .map(|d| d.trim().to_string())
+        .filter(|d| !d.is_empty());
+    if let Some(d) = &s.download_dir {
+        std::fs::create_dir_all(d).map_err(|e| format!("can't use that folder: {e}"))?;
+    }
+
+    let json = serde_json::to_string_pretty(&s).map_err(|e| e.to_string())?;
+    std::fs::write(&state.path, json).map_err(|e| e.to_string())?;
+
+    SPEED_LIMIT.store(s.speed_limit_kbps.saturating_mul(1024), Ordering::Relaxed);
+    *state.cfg.write().unwrap() = s;
+    crate::engine::schedule(&app); // a higher limit may let queued items start now
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn choose_folder() -> Option<String> {
+    rfd::AsyncFileDialog::new()
+        .pick_folder()
+        .await
+        .map(|h| h.path().to_string_lossy().into_owned())
+}

@@ -3,6 +3,7 @@ mod engine;
 mod dash;
 mod hls;
 mod server;
+mod settings;
 mod ytdlp;
 
 use tauri::Manager;
@@ -16,6 +17,7 @@ pub fn run() {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
             app.manage(db::Db::open(&dir.join("downloads.db"))?);
+            app.manage(settings::SettingsState::load(&dir.join("settings.json")));
             engine::restore_downloads(app.handle());
             server::start(app.handle())?;
             Ok(())
@@ -28,7 +30,10 @@ pub fn run() {
             engine::delete_download,
             engine::open_download,
             engine::reveal_download,
-            server::get_pairing
+            server::get_pairing,
+            settings::get_settings,
+            settings::set_settings,
+            settings::choose_folder
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

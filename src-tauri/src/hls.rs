@@ -220,6 +220,7 @@ struct Variant {
     uri: Url,
     bandwidth: u64,
     audio: Option<String>,
+    height: u32,
 }
 
 struct Audio {
@@ -231,13 +232,18 @@ struct Audio {
 fn parse_master(text: &str, base: &Url) -> (Vec<Variant>, Vec<Audio>) {
     let mut variants = Vec::new();
     let mut audios = Vec::new();
-    let mut pending: Option<(u64, Option<String>)> = None;
+    let mut pending: Option<(u64, Option<String>, u32)> = None;
 
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
         if let Some(v) = line.strip_prefix("#EXT-X-STREAM-INF:") {
             let a = attrs(v);
             let bw = a.get("BANDWIDTH").and_then(|b| b.parse().ok()).unwrap_or(0);
-            pending = Some((bw, a.get("AUDIO").cloned()));
+            let height = a
+                .get("RESOLUTION")
+                .and_then(|r| r.split('x').nth(1))
+                .and_then(|h| h.trim().parse().ok())
+                .unwrap_or(0);
+            pending = Some((bw, a.get("AUDIO").cloned(), height));
         } else if let Some(v) = line.strip_prefix("#EXT-X-MEDIA:") {
             let a = attrs(v);
             if a.get("TYPE").map(String::as_str) == Some("AUDIO") {
@@ -248,14 +254,23 @@ fn parse_master(text: &str, base: &Url) -> (Vec<Variant>, Vec<Audio>) {
                 });
             }
         } else if !line.starts_with('#') {
-            if let Some((bandwidth, audio)) = pending.take() {
+            if let Some((bandwidth, audio, height)) = pending.take() {
                 if let Ok(uri) = base.join(line) {
-                    variants.push(Variant { uri, bandwidth, audio });
+                    variants.push(Variant { uri, bandwidth, audio, height });
                 }
             }
         }
     }
     (variants, audios)
+}
+
+/// Best variant that fits under the height limit (or the smallest one if all are taller).
+fn pick(variants: &[Variant], max_height: u32) -> Option<&Variant> {
+    variants
+        .iter()
+        .filter(|v| max_height == 0 || v.height == 0 || v.height <= max_height)
+        .max_by_key(|v| v.bandwidth)
+        .or_else(|| variants.iter().min_by_key(|v| v.height))
 }
 
 fn parse_media(text: &str, base: &Url) -> Result<Track, String> {
@@ -327,11 +342,11 @@ async fn load_track(client: &Client, url: &Url) -> Result<Track, String> {
 }
 
 /// Reads the playlist (picking the best quality) and fetches encryption keys.
-pub async fn build_plan(client: &Client, url: &str) -> Result<Plan, String> {
+pub async fn build_plan(client: &Client, url: &str, max_height: u32) -> Result<Plan, String> {
     let base = Url::parse(url).map_err(|e| e.to_string())?;
     let text = get_text(client, &base).await?;
     if text.contains("<MPD") {
-        return crate::dash::build_dash(&text, &base);
+        return crate::dash::build_dash(&text, &base, max_height);
     }
     if !text.trim_start().starts_with("#EXTM3U") {
         return Err("that link isn't a stream playlist".into());
@@ -340,10 +355,7 @@ pub async fn build_plan(client: &Client, url: &str) -> Result<Plan, String> {
     let mut tracks = Vec::new();
     if text.contains("#EXT-X-STREAM-INF") {
         let (variants, audios) = parse_master(&text, &base);
-        let best = variants
-            .iter()
-            .max_by_key(|v| v.bandwidth)
-            .ok_or("the playlist has no streams")?;
+        let best = pick(&variants, max_height).ok_or("the playlist has no streams")?;
         tracks.push(load_track(client, &best.uri).await?);
 
         if let Some(group) = &best.audio {

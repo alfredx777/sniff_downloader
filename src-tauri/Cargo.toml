@@ -28,6 +28,7 @@ rand = "0.8"
 percent-encoding = "2"
 aes = "0.8"
 roxmltree = "0.20"
+rfd = "0.15"
 cbc = "0.1"
 tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"

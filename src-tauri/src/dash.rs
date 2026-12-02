@@ -88,13 +88,23 @@ struct Cand<'a, 'i> {
     aset: Node<'a, 'i>,
     bandwidth: u64,
     mp4: bool,
+    height: u32,
     base: Url,
 }
 
 /// Highest bandwidth, preferring MP4 so the result joins cleanly into an .mp4.
-fn best<'a, 'i>(mut v: Vec<Cand<'a, 'i>>) -> Option<Cand<'a, 'i>> {
+fn best<'a, 'i>(mut v: Vec<Cand<'a, 'i>>, max_height: u32) -> Option<Cand<'a, 'i>> {
     if v.iter().any(|c| c.mp4) {
         v.retain(|c| c.mp4);
+    }
+    if max_height > 0 {
+        if v.iter().any(|c| c.height == 0 || c.height <= max_height) {
+            v.retain(|c| c.height == 0 || c.height <= max_height);
+        } else {
+            // everything is taller than the limit: take the smallest
+            let min = v.iter().map(|c| c.height).min().unwrap_or(0);
+            v.retain(|c| c.height == min);
+        }
     }
     v.into_iter().max_by_key(|c| c.bandwidth)
 }
@@ -217,7 +227,7 @@ fn make_track(c: &Cand<'_, '_>, period_dur: Option<f64>) -> Result<Track, String
     Err("this manifest layout isn't supported yet".into())
 }
 
-pub fn build_dash(text: &str, mpd_url: &Url) -> Result<Plan, String> {
+pub fn build_dash(text: &str, mpd_url: &Url, max_height: u32) -> Result<Plan, String> {
     let doc = Document::parse(text)
         .map_err(|e| format!("could not read the DASH manifest: {e}"))?;
     let mpd = doc.root_element();
@@ -269,6 +279,11 @@ pub fn build_dash(text: &str, mpd_url: &Url) -> Result<Plan, String> {
                     .and_then(|b| b.parse().ok())
                     .unwrap_or(0),
                 mp4: mime.contains("mp4"),
+                height: rep
+                    .attribute("height")
+                    .or(aset.attribute("height"))
+                    .and_then(|h| h.parse().ok())
+                    .unwrap_or(0),
                 base: aset_base.clone(),
             };
             if ct == "video" || mime.starts_with("video/") {
@@ -280,7 +295,7 @@ pub fn build_dash(text: &str, mpd_url: &Url) -> Result<Plan, String> {
     }
 
     let mut tracks = Vec::new();
-    for c in [best(video), best(audio)].into_iter().flatten() {
+    for c in [best(video, max_height), best(audio, 0)].into_iter().flatten() {
         tracks.push(make_track(&c, period_dur)?);
     }
     if tracks.is_empty() {

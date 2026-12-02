@@ -1,4 +1,5 @@
 use crate::db::Db;
+use crate::settings::SettingsState;
 use crate::hls::{self, StreamState};
 use crate::ytdlp;
 use futures_util::StreamExt;
@@ -119,7 +120,7 @@ fn emit(app: &AppHandle, job: &Job, speed: u64) {
 }
 
 /// Starts queued downloads while there is room for more active ones.
-fn schedule(app: &AppHandle) {
+pub fn schedule(app: &AppHandle) {
     let state = app.state::<Downloads>();
     let (mut active, mut queued) = {
         let jobs = state.jobs.lock().unwrap();
@@ -137,9 +138,10 @@ fn schedule(app: &AppHandle) {
         (active, queued)
     };
     queued.sort_by_key(|j| j.id);
+    let max_active = app.state::<SettingsState>().get().max_active as usize;
 
     for job in queued {
-        if active >= MAX_ACTIVE {
+        if active >= max_active {
             break;
         }
         if job.running.swap(true, Ordering::SeqCst) {
@@ -258,8 +260,8 @@ async fn probe(client: &Client, url: &str) -> Result<(Option<u64>, bool), String
     Ok((resp.content_length(), false))
 }
 
-fn split(total: u64) -> Vec<Arc<Segment>> {
-    let n = (total / MIN_SEGMENT_SIZE).clamp(1, MAX_SEGMENTS);
+fn split(total: u64, max_segments: u64) -> Vec<Arc<Segment>> {
+    let n = (total / MIN_SEGMENT_SIZE).clamp(1, max_segments);
     let size = total / n;
     (0..n)
         .map(|i| {
@@ -322,6 +324,7 @@ async fn run_segment(job: &Job, seg: &Segment, token: &CancellationToken) -> Res
                             break;
                         }
                         seg.done.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+                        crate::settings::throttle(chunk.len() as u64).await;
                     }
                 }
             }
@@ -440,7 +443,7 @@ async fn add_stream(
 ) -> Result<u32, String> {
     let state = app.state::<Downloads>();
     let db = app.state::<Db>();
-    let dir = app.path().download_dir().map_err(|e| e.to_string())?;
+    let dir = crate::settings::download_dir(app)?;
 
     // streams always end up as .mp4
     let mut name = filename.trim().to_string();
@@ -457,7 +460,7 @@ async fn add_stream(
 
     let client = make_client(&headers)?;
     // fail early (live stream, DRM, bad link) before anything is created
-    let plan = hls::build_plan(&client, &url).await?;
+    let plan = hls::build_plan(&client, &url, app.state::<SettingsState>().get().max_height).await?;
 
     let id = db
         .insert_download(&url, &path.to_string_lossy(), None, false, &[], &headers, "hls")
@@ -507,6 +510,7 @@ async fn fetch_item(
                     .map_err(|e| e.to_string())?;
                 st.bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
                 st.done.fetch_add(1, Ordering::Relaxed);
+                crate::settings::throttle(data.len() as u64).await;
                 return Ok(());
             }
             Err(e) => {
@@ -530,7 +534,10 @@ async fn stream_download(
     let cached = st.plan.lock().unwrap().take();
     let plan = Arc::new(match cached {
         Some(p) => p,
-        None => hls::build_plan(&job.client, &job.url).await?,
+        None => {
+            let max_height = app.state::<SettingsState>().get().max_height;
+            hls::build_plan(&job.client, &job.url, max_height).await?
+        }
     });
     tokio::fs::create_dir_all(&st.tmp)
         .await
@@ -619,10 +626,10 @@ async fn stream_download(
 async fn add_extract(app: &AppHandle, url: String) -> Result<u32, String> {
     let state = app.state::<Downloads>();
     let db = app.state::<Db>();
-    let dir = app.path().download_dir().map_err(|e| e.to_string())?;
+    let dir = crate::settings::download_dir(app)?;
 
     // ask yt-dlp what this link is; fails early if it's unsupported, private, live...
-    let info = ytdlp::probe(&url).await?;
+    let info = ytdlp::probe(&url, app.state::<SettingsState>().get().max_height).await?;
     if info.live {
         return Err("live streams aren't supported yet".into());
     }
@@ -677,8 +684,9 @@ async fn extract_download(
         .await
         .map_err(|e| e.to_string())?;
 
+    let max_height = app.state::<SettingsState>().get().max_height;
     let (app2, job2, st2) = (app.clone(), job.clone(), st.clone());
-    let finished = ytdlp::download(&job.url, &st.tmp, token, move |ev| match ev {
+    let finished = ytdlp::download(&job.url, &st.tmp, token, max_height, move |ev| match ev {
         ytdlp::Event::Progress {
             downloaded,
             total,
@@ -774,7 +782,7 @@ pub async fn add_download(
     }
     let state = app.state::<Downloads>();
     let db = app.state::<Db>();
-    let dir = app.path().download_dir().map_err(|e| e.to_string())?;
+    let dir = crate::settings::download_dir(app)?;
     let path = unique_path(&dir, &filename);
 
     let client = make_client(&headers)?;
@@ -791,7 +799,7 @@ pub async fn add_download(
     drop(file);
 
     let segments = match total {
-        Some(t) if ranged => split(t),
+        Some(t) if ranged => split(t, app.state::<SettingsState>().get().connections as u64),
         _ => vec![Arc::new(Segment {
             start: 0,
             end: total.map_or(u64::MAX, |t| t.saturating_sub(1)),

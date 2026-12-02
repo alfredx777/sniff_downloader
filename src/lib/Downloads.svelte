@@ -18,6 +18,16 @@
   let tab = $state<Tab>("all");
   let confirmId = $state<number | null>(null);
   let busy = $state(false);
+  type Settings = {
+    download_dir: string | null;
+    max_active: number;
+    connections: number;
+    speed_limit_kbps: number;
+    max_height: number;
+  };
+  let showSettings = $state(false);
+  let cfg = $state<Settings | null>(null);
+  let saved = $state(false);
   let items = $state<Record<number, Item>>({});
   const deleted = new Set<number>();
   let pairing = $state<{ port: number; token: string } | null>(null);
@@ -61,6 +71,7 @@
 
   onMount(() => {
     invoke<{ port: number; token: string }>("get_pairing").then((p) => (pairing = p));
+    invoke<Settings>("get_settings").then((s) => (cfg = s));
     invoke<Item[]>("list_downloads").then((all) => {
       for (const i of all) if (!items[i.id] && !deleted.has(i.id)) items[i.id] = i;
     });
@@ -98,6 +109,22 @@
     busy = false;
   }
 
+  async function browse() {
+    const dir = await invoke<string | null>("choose_folder");
+    if (dir && cfg) cfg.download_dir = dir;
+  }
+
+  async function saveSettings() {
+    if (!cfg) return;
+    cfg.max_active = Math.min(8, Math.max(1, Number(cfg.max_active) || 1));
+    cfg.connections = Math.min(16, Math.max(1, Number(cfg.connections) || 1));
+    cfg.speed_limit_kbps = Math.max(0, Number(cfg.speed_limit_kbps) || 0);
+    if (await call("set_settings", { settings: cfg })) {
+      saved = true;
+      setTimeout(() => (saved = false), 1500);
+    }
+  }
+
   async function copyToken() {
     if (!pairing) return;
     await navigator.clipboard.writeText(pairing.token);
@@ -119,8 +146,46 @@
     <span class="stat">
       {active.length} active · {size(totalSpeed)}/s
       <button class="link" onclick={() => (showPair = !showPair)}>🔌 Extension</button>
+      <button class="link" onclick={() => (showSettings = !showSettings)}>⚙ Settings</button>
     </span>
   </header>
+
+  {#if showSettings && cfg}
+    <div class="pair settings">
+      <label>
+        Download folder
+        <div class="row2">
+          <input bind:value={cfg.download_dir} placeholder="Default (your Downloads folder)" />
+          <button onclick={browse}>Browse…</button>
+          <button onclick={() => cfg && (cfg.download_dir = null)}>Default</button>
+        </div>
+      </label>
+      <label>
+        Simultaneous downloads (1–8)
+        <input type="number" min="1" max="8" bind:value={cfg.max_active} />
+      </label>
+      <label>
+        Connections per file (1–16)
+        <input type="number" min="1" max="16" bind:value={cfg.connections} />
+      </label>
+      <label>
+        Speed limit in KB/s (0 = unlimited)
+        <input type="number" min="0" bind:value={cfg.speed_limit_kbps} />
+      </label>
+      <label>
+        Maximum video quality (streams and video sites)
+        <select bind:value={cfg.max_height}>
+          <option value={2160}>4K (2160p)</option>
+          <option value={1440}>1440p</option>
+          <option value={1080}>1080p</option>
+          <option value={720}>720p</option>
+          <option value={480}>480p</option>
+          <option value={360}>360p</option>
+        </select>
+      </label>
+      <button class="primary" onclick={saveSettings}>{saved ? "Saved ✓" : "Save"}</button>
+    </div>
+  {/if}
 
   {#if showPair && pairing}
     <div class="pair">
@@ -402,5 +467,29 @@
     border: none;
     background: transparent;
     color: var(--accent);
+  }
+  .settings label {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    width: 100%;
+    font-size: 0.85rem;
+    color: var(--muted);
+  }
+  .settings input,
+  .settings select {
+    width: 100%;
+    box-sizing: border-box;
+  }
+  .settings select {
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--card);
+    color: var(--fg);
+  }
+  .row2 {
+    display: flex;
+    gap: 6px;
   }
 </style>
