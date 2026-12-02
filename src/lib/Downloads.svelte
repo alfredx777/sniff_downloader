@@ -21,6 +21,8 @@
   import FolderOpen from "@lucide/svelte/icons/folder-open";
   import Trash2 from "@lucide/svelte/icons/trash-2";
   import X from "@lucide/svelte/icons/x";
+  import List from "@lucide/svelte/icons/list";
+  import File from "@lucide/svelte/icons/file";
 
   type Item = {
     id: number;
@@ -473,8 +475,8 @@
               <th class="col-name">File Name</th>
               <th class="col-size">Size</th>
               <th class="col-status">Status</th>
-              <th class="col-rate">Transfer Rate</th>
-              <th class="col-eta">Time Left</th>
+              <th class="col-rate">Rate</th>
+              <th class="col-eta">ETA</th>
               <th class="col-actions">Actions</th>
             </tr>
           </thead>
@@ -540,9 +542,24 @@
                 <td class="col-actions" onclick={(e) => e.stopPropagation()}>
                   {#if confirmId === item.id}
                     <div class="confirm-group">
-                      <button class="btn-sm" onclick={() => remove(item.id, false)}>List only</button>
-                      <button class="btn-sm danger" onclick={() => remove(item.id, true)}>Delete file</button>
-                      <button class="btn-sm" onclick={() => (confirmId = null)}>✕</button>
+                      <button
+                        class="btn-icon confirm-list"
+                        title="List"
+                        aria-label="Remove from list only"
+                        onclick={() => remove(item.id, false)}
+                      ><List size={16} /></button>
+                      <button
+                        class="btn-icon confirm-file"
+                        title="File"
+                        aria-label="Delete downloaded file"
+                        onclick={() => remove(item.id, true)}
+                      ><File size={16} /></button>
+                      <button
+                        class="btn-icon"
+                        title="Cancel"
+                        aria-label="Cancel delete"
+                        onclick={() => (confirmId = null)}
+                      ><X size={16} /></button>
                     </div>
                   {:else}
                     <div class="action-group">
@@ -562,16 +579,18 @@
                       <button
                         class="btn-icon"
                         title="Show in folder"
+                        aria-label="Show in folder"
                         onclick={() => call("reveal_download", { id: item.id })}
                       >
-                        📂
+                        <FolderOpen size={16} />
                       </button>
                       <button
-                        class="btn-icon"
-                        title="Delete"
+                        class="btn-icon delete-action"
+                        title="Delete download"
+                        aria-label="Delete download"
                         onclick={() => (confirmId = item.id)}
                       >
-                        🗑️
+                        <Trash2 size={16} />
                       </button>
                     </div>
                   {/if}
@@ -940,8 +959,8 @@
   }
 
   .sidebar {
-    width: 215px;
-    flex-shrink: 0;
+    width: 129px;
+    flex: 0 0 129px;
     background: var(--panel);
     border-right: 1px solid var(--border);
     display: flex;
@@ -964,14 +983,15 @@
     text-transform: uppercase;
     letter-spacing: 0.06em;
     color: var(--muted);
-    padding: 4px 8px;
+    padding: 4px 6px;
   }
 
   .side-item {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 6px 10px;
+    gap: 5px;
+    padding: 6px;
     border-radius: 6px;
     border: none;
     background: transparent;
@@ -979,6 +999,13 @@
     font-size: 0.8rem;
     cursor: pointer;
     text-align: left;
+  }
+
+  .side-item > span:first-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .side-item:hover {
@@ -1003,7 +1030,8 @@
     font-size: 0.72rem;
     color: var(--muted);
     display: flex;
-    justify-content: space-between;
+    flex-direction: column;
+    gap: 4px;
   }
 
   /* Table & Inspector */
@@ -1017,14 +1045,25 @@
 
   .table-wrap {
     flex: 1;
-    overflow: auto;
+    min-width: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
   }
 
   table {
     width: 100%;
+    min-width: 0;
+    table-layout: fixed;
     border-collapse: collapse;
     font-size: 0.8rem;
   }
+
+  th:nth-child(1), td:nth-child(1) { width: 31%; }
+  th:nth-child(2), td:nth-child(2) { width: 17%; }
+  th:nth-child(3), td:nth-child(3) { width: 14%; }
+  th:nth-child(4), td:nth-child(4) { width: 12%; }
+  th:nth-child(5), td:nth-child(5) { width: 9%; }
+  th:nth-child(6), td:nth-child(6) { width: 17%; }
 
   thead th {
     position: sticky;
@@ -1035,7 +1074,7 @@
     font-size: 0.72rem;
     font-weight: 600;
     text-align: left;
-    padding: 7px 10px;
+    padding: 7px 6px;
     border-bottom: 1px solid var(--border);
   }
 
@@ -1053,7 +1092,7 @@
   }
 
   td {
-    padding: 8px 10px;
+    padding: 8px 6px;
     vertical-align: middle;
   }
 
@@ -1067,7 +1106,7 @@
     display: flex;
     align-items: center;
     gap: 9px;
-    min-width: 180px;
+    min-width: 0;
   }
 
   .file-icon {
@@ -1170,8 +1209,9 @@
   .confirm-group {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 2px;
     justify-content: flex-end;
+    white-space: nowrap;
   }
 
   .empty-cell {
@@ -1275,13 +1315,6 @@
     color: #fff;
   }
 
-  .btn-sm.danger,
-  button.danger {
-    background: var(--err);
-    border-color: var(--err);
-    color: #fff;
-  }
-
   .btn-icon {
     display: inline-flex;
     align-items: center;
@@ -1298,6 +1331,10 @@
     background: var(--panel);
     border-color: var(--border);
   }
+
+  .btn-icon.delete-action,
+  .btn-icon.confirm-file { color: var(--err); }
+  .btn-icon.confirm-list { color: var(--accent); }
 
   /* Modals */
   .modal-layer {
