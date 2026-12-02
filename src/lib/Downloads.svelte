@@ -265,6 +265,15 @@
   }
 </script>
 
+<svelte:window
+  onkeydown={(event) => {
+    if (event.key === "Escape") {
+      if (showPair) showPair = false;
+      else if (showSettings) showSettings = false;
+    }
+  }}
+/>
+
 <div class="app-shell" class:light={!darkTheme}>
   <!-- Top Command Toolbar -->
   <header class="toolbar">
@@ -614,10 +623,16 @@
 
   <!-- Settings Modal -->
   {#if showSettings && cfg}
-    <div class="modal-backdrop" onclick={() => (showSettings = false)}>
-      <div class="modal" onclick={(e) => e.stopPropagation()}>
+    <div class="modal-layer">
+      <button
+        class="modal-backdrop"
+        type="button"
+        aria-label="Close Veloce Options dialog"
+        onclick={() => (showSettings = false)}
+      ></button>
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="settings-title" tabindex="-1">
         <div class="modal-header">
-          <h2>Veloce Options</h2>
+          <h2 id="settings-title">Veloce Options</h2>
           <button class="btn-icon" onclick={() => (showSettings = false)}>✕</button>
         </div>
 
@@ -684,10 +699,16 @@
 
   <!-- Browser Extension Pairing Modal -->
   {#if showPair}
-    <div class="modal-backdrop" onclick={() => (showPair = false)}>
-      <div class="modal" onclick={(e) => e.stopPropagation()}>
+    <div class="modal-layer">
+      <button
+        class="modal-backdrop"
+        type="button"
+        aria-label="Close Browser Extension Pairing dialog"
+        onclick={() => (showPair = false)}
+      ></button>
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="pairing-title" tabindex="-1">
         <div class="modal-header">
-          <h2>Browser Extension Pairing</h2>
+          <h2 id="pairing-title">Browser Extension Pairing</h2>
           <button class="btn-icon" onclick={() => (showPair = false)}>✕</button>
         </div>
 
@@ -1279,17 +1300,35 @@
   }
 
   /* Modals */
-  .modal-backdrop {
+  .modal-layer {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.6);
     display: grid;
     place-items: center;
     z-index: 50;
     padding: 16px;
   }
 
+  .modal-backdrop {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: rgba(0, 0, 0, 0.6);
+    cursor: default;
+  }
+
+  .modal-backdrop:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -4px;
+  }
+
   .modal {
+    position: relative;
+    z-index: 1;
     width: 100%;
     max-width: 540px;
     background: var(--panel);

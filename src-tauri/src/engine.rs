@@ -24,9 +24,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-const MAX_ACTIVE: usize = 3;
 const WEBPAGE: &str = "__webpage__";
-const MAX_SEGMENTS: u64 = 8;
 const MIN_SEGMENT_SIZE: u64 = 1_000_000;
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 
