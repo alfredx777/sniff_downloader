@@ -24,7 +24,10 @@
     connections: number;
     speed_limit_kbps: number;
     max_height: number;
+    start_with_windows: boolean;
+    schedule_at: number | null;
   };
+  let scheduleAt = $state("");
   let showSettings = $state(false);
   let cfg = $state<Settings | null>(null);
   let saved = $state(false);
@@ -71,7 +74,15 @@
 
   onMount(() => {
     invoke<{ port: number; token: string }>("get_pairing").then((p) => (pairing = p));
-    invoke<Settings>("get_settings").then((s) => (cfg = s));
+    invoke<Settings>("get_settings").then((s) => {
+      cfg = s;
+      if (s.schedule_at) {
+        const date = new Date(s.schedule_at);
+        scheduleAt = new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
+          .toISOString()
+          .slice(0, 16);
+      }
+    });
     invoke<Item[]>("list_downloads").then((all) => {
       for (const i of all) if (!items[i.id] && !deleted.has(i.id)) items[i.id] = i;
     });
@@ -119,6 +130,7 @@
     cfg.max_active = Math.min(8, Math.max(1, Number(cfg.max_active) || 1));
     cfg.connections = Math.min(16, Math.max(1, Number(cfg.connections) || 1));
     cfg.speed_limit_kbps = Math.max(0, Number(cfg.speed_limit_kbps) || 0);
+    cfg.schedule_at = scheduleAt ? new Date(scheduleAt).getTime() : null;
     if (await call("set_settings", { settings: cfg })) {
       saved = true;
       setTimeout(() => (saved = false), 1500);
@@ -183,6 +195,17 @@
           <option value={360}>360p</option>
         </select>
       </label>
+      <label class="check-setting">
+        <input type="checkbox" bind:checked={cfg.start_with_windows} />
+        Start My IDM with Windows (keep it in the tray)
+      </label>
+      <label>
+        Hold queued downloads until
+        <div class="row2">
+          <input type="datetime-local" bind:value={scheduleAt} />
+          <button onclick={() => (scheduleAt = "")}>Clear</button>
+        </div>
+      </label>
       <button class="primary" onclick={saveSettings}>{saved ? "Saved ✓" : "Save"}</button>
     </div>
   {/if}
@@ -214,6 +237,10 @@
     {#each ["all", "unfinished", "completed"] as t}
       <button class:on={tab === t} onclick={() => (tab = t as Tab)}>{t}</button>
     {/each}
+    <span class="bulk-actions">
+      <button onclick={() => call("pause_all", {})}>Pause all</button>
+      <button onclick={() => call("resume_all", {})}>Resume all</button>
+    </span>
   </nav>
 
   {#each list as i (i.id)}
@@ -360,6 +387,11 @@
     gap: 6px;
     margin: 16px 0 8px;
   }
+  .bulk-actions {
+    display: flex;
+    gap: 6px;
+    margin-left: auto;
+  }
   nav button {
     border: none;
     background: transparent;
@@ -480,6 +512,13 @@
   .settings select {
     width: 100%;
     box-sizing: border-box;
+  }
+  .settings label.check-setting {
+    flex-direction: row;
+    align-items: center;
+  }
+  .settings .check-setting input {
+    width: auto;
   }
   .settings select {
     padding: 8px 10px;

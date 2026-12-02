@@ -1,0 +1,22 @@
+:root { color-scheme: dark; font: 14px "Segoe UI", system-ui, sans-serif; }
+* { box-sizing: border-box; }
+body { margin: 0; background: #25272b; color: #f4f4f5; }
+main { padding: 18px 20px 16px; }
+header { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
+.brand-mark { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 10px; background: #2563eb; font-size: 25px; font-weight: 700; }
+h1 { margin: 0; font-size: 18px; font-weight: 600; }
+header p { margin: 3px 0 0; color: #9ca3af; font-size: 12px; }
+.field { display: grid; grid-template-columns: 92px minmax(0, 1fr); align-items: center; gap: 10px; margin: 10px 0; color: #d1d5db; }
+input, select { width: 100%; min-width: 0; height: 35px; padding: 0 9px; color: #f9fafb; background: #18191c; border: 1px solid #555960; border-radius: 4px; font: inherit; }
+input:focus, select:focus { outline: 2px solid #3979ed; outline-offset: 1px; }
+input[readonly] { color: #aeb4bf; }
+.folder { display: flex; gap: 7px; }
+button { min-height: 34px; padding: 0 13px; border: 1px solid #5a5d63; border-radius: 4px; background: #34363b; color: #f4f4f5; font: inherit; cursor: pointer; white-space: nowrap; }
+button:hover { background: #41444a; }
+button:disabled { opacity: .55; cursor: default; }
+button.primary { border-color: #2563eb; background: #2563eb; font-weight: 600; }
+button.primary:hover { background: #1d4ed8; }
+.details { display: flex; justify-content: space-between; min-height: 22px; padding-left: 102px; color: #9ca3af; font-size: 12px; }
+#error { color: #fca5a5; }
+footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+@media (max-width: 520px) { .field { grid-template-columns: 76px minmax(0,1fr); } .details { padding-left: 86px; } footer { flex-wrap: wrap; } }

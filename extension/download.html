@@ -1,0 +1,39 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="stylesheet" href="download.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <div class="brand-mark">↓</div>
+        <div><h1>Download File Info</h1><p id="status">Checking My IDM…</p></div>
+      </header>
+      <label class="field"><span>URL</span><input id="url" autocomplete="off" /></label>
+      <label class="field"><span>Category</span>
+        <select id="category">
+          <option>Video</option><option>Music</option><option>Documents</option><option>Other</option>
+        </select>
+      </label>
+      <label class="field"><span>Save as</span><input id="filename" autocomplete="off" /></label>
+      <label class="field"><span>Save to</span>
+        <div class="folder"><input id="directory" autocomplete="off" /><button id="browse" type="button">Browse…</button></div>
+      </label>
+      <label class="field quality" id="quality-row"><span>Video quality</span>
+        <select id="quality">
+          <option value="360">360p</option><option value="480">480p</option><option value="720">720p HD</option>
+          <option value="1080" selected>1080p Full HD</option><option value="1440">1440p</option><option value="2160">4K</option>
+        </select>
+      </label>
+      <div class="details"><span id="size"></span><span id="error" role="status"></span></div>
+      <footer>
+        <button id="later" type="button">Download later</button>
+        <button id="start" type="button" class="primary">Start download</button>
+        <button id="cancel" type="button">Cancel</button>
+      </footer>
+    </main>
+    <script src="download.js"></script>
+  </body>
+</html>

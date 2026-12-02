@@ -14,6 +14,7 @@ use std::{
         Arc, Mutex,
     },
     time::{Duration, Instant},
+    time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::{
@@ -57,6 +58,7 @@ struct Job {
     running: AtomicBool,
     status: Mutex<String>,
     stream: Option<Arc<StreamState>>,
+    max_height: Option<u32>,
 }
 
 impl Job {
@@ -121,6 +123,14 @@ fn emit(app: &AppHandle, job: &Job, speed: u64) {
 
 /// Starts queued downloads while there is room for more active ones.
 pub fn schedule(app: &AppHandle) {
+    let settings = app.state::<SettingsState>().get();
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    if settings.schedule_at.map_or(false, |start| now_ms < start) {
+        return;
+    }
     let state = app.state::<Downloads>();
     let (mut active, mut queued) = {
         let jobs = state.jobs.lock().unwrap();
@@ -138,7 +148,7 @@ pub fn schedule(app: &AppHandle) {
         (active, queued)
     };
     queued.sort_by_key(|j| j.id);
-    let max_active = app.state::<SettingsState>().get().max_active as usize;
+    let max_active = settings.max_active as usize;
 
     for job in queued {
         if active >= max_active {
@@ -226,6 +236,16 @@ fn unique_path(dir: &Path, name: &str) -> PathBuf {
         n += 1;
     }
     path
+}
+
+fn download_dir_for(app: &AppHandle, directory: Option<&str>) -> Result<PathBuf, String> {
+    if let Some(directory) = directory.map(str::trim).filter(|d| !d.is_empty()) {
+        let path = PathBuf::from(directory);
+        std::fs::create_dir_all(&path).map_err(|e| format!("can't use that folder: {e}"))?;
+        Ok(path)
+    } else {
+        crate::settings::download_dir(app)
+    }
 }
 
 /// Returns (total size, server supports ranges).
@@ -440,10 +460,12 @@ async fn add_stream(
     url: String,
     filename: String,
     headers: HashMap<String, String>,
+    directory: Option<String>,
+    start_now: bool,
 ) -> Result<u32, String> {
     let state = app.state::<Downloads>();
     let db = app.state::<Db>();
-    let dir = crate::settings::download_dir(app)?;
+    let dir = download_dir_for(app, directory.as_deref())?;
 
     // streams always end up as .mp4
     let mut name = filename.trim().to_string();
@@ -465,6 +487,8 @@ async fn add_stream(
     let id = db
         .insert_download(&url, &path.to_string_lossy(), None, false, &[], &headers, "hls")
         .map_err(|e| e.to_string())?;
+    let initial_status = if start_now { "queued" } else { "paused" };
+    db.save_progress(id, initial_status, &[]).ok();
 
     let st = Arc::new(StreamState::new(dir.join(format!(".myidm-{id}"))));
     st.total
@@ -481,12 +505,15 @@ async fn add_stream(
         client,
         token: Mutex::new(CancellationToken::new()),
         running: AtomicBool::new(false),
-        status: Mutex::new("queued".to_string()),
+        status: Mutex::new(initial_status.to_string()),
         stream: Some(st),
+        max_height: None,
     });
     state.jobs.lock().unwrap().insert(id, job.clone());
     emit(app, &job, 0);
-    schedule(app);
+    if start_now {
+        schedule(app);
+    }
     Ok(id)
 }
 
@@ -623,17 +650,33 @@ async fn stream_download(
 
 // ---------- extractor (yt-dlp) ----------
 
-async fn add_extract(app: &AppHandle, url: String) -> Result<u32, String> {
+async fn add_extract(
+    app: &AppHandle,
+    url: String,
+    filename: Option<String>,
+    directory: Option<String>,
+    start_now: bool,
+    max_height: Option<u32>,
+) -> Result<u32, String> {
     let state = app.state::<Downloads>();
     let db = app.state::<Db>();
-    let dir = crate::settings::download_dir(app)?;
+    let dir = download_dir_for(app, directory.as_deref())?;
 
     // ask yt-dlp what this link is; fails early if it's unsupported, private, live...
-    let info = ytdlp::probe(&url, app.state::<SettingsState>().get().max_height).await?;
+    let max_height = max_height.unwrap_or(app.state::<SettingsState>().get().max_height);
+    let info = ytdlp::probe(&url, max_height).await?;
     if info.live {
         return Err("live streams aren't supported yet".into());
     }
-    let title: String = info.title.chars().take(150).collect();
+    let title = filename
+        .and_then(|name| {
+            let stem = Path::new(&name)
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            (!stem.trim().is_empty()).then_some(stem)
+        })
+        .unwrap_or_else(|| info.title.chars().take(150).collect());
     let path = unique_path(&dir, &format!("{title}.{}", info.ext));
 
     let client = make_client(&HashMap::new())?;
@@ -648,6 +691,8 @@ async fn add_extract(app: &AppHandle, url: String) -> Result<u32, String> {
             "ytdlp",
         )
         .map_err(|e| e.to_string())?;
+    let initial_status = if start_now { "queued" } else { "paused" };
+    db.save_progress(id, initial_status, &[]).ok();
 
     let mut s = StreamState::new(dir.join(format!(".myidm-{id}")));
     s.extract = true;
@@ -665,12 +710,15 @@ async fn add_extract(app: &AppHandle, url: String) -> Result<u32, String> {
         client,
         token: Mutex::new(CancellationToken::new()),
         running: AtomicBool::new(false),
-        status: Mutex::new("queued".to_string()),
+        status: Mutex::new(initial_status.to_string()),
         stream: Some(st),
+        max_height: Some(max_height),
     });
     state.jobs.lock().unwrap().insert(id, job.clone());
     emit(app, &job, 0);
-    schedule(app);
+    if start_now {
+        schedule(app);
+    }
     Ok(id)
 }
 
@@ -684,7 +732,9 @@ async fn extract_download(
         .await
         .map_err(|e| e.to_string())?;
 
-    let max_height = app.state::<SettingsState>().get().max_height;
+    let max_height = job
+        .max_height
+        .unwrap_or(app.state::<SettingsState>().get().max_height);
     let (app2, job2, st2) = (app.clone(), job.clone(), st.clone());
     let finished = ytdlp::download(&job.url, &st.tmp, token, max_height, move |ev| match ev {
         ytdlp::Event::Progress {
@@ -768,27 +818,42 @@ pub async fn add_download(
     headers: HashMap<String, String>,
     kind: Option<String>,
 ) -> Result<u32, String> {
+    add_download_with_options(app, url, filename, headers, kind, None, true, None).await
+}
+
+pub async fn add_download_with_options(
+    app: &AppHandle,
+    url: String,
+    filename: String,
+    headers: HashMap<String, String>,
+    kind: Option<String>,
+    directory: Option<String>,
+    start_now: bool,
+    max_height: Option<u32>,
+) -> Result<u32, String> {
     let path_lc = reqwest::Url::parse(&url)
         .map(|u| u.path().to_ascii_lowercase())
         .unwrap_or_default();
     if kind.as_deref() == Some("ytdlp") {
-        return add_extract(app, url).await;
+        return add_extract(app, url, Some(filename), directory, start_now, max_height).await;
     }
     let is_stream = matches!(kind.as_deref(), Some("hls") | Some("dash"))
         || path_lc.ends_with(".m3u8")
         || path_lc.ends_with(".mpd");
     if is_stream {
-        return add_stream(app, url, filename, headers).await;
+        return add_stream(app, url, filename, headers, directory, start_now).await;
     }
     let state = app.state::<Downloads>();
     let db = app.state::<Db>();
-    let dir = crate::settings::download_dir(app)?;
+    let dir = download_dir_for(app, directory.as_deref())?;
     let path = unique_path(&dir, &filename);
 
     let client = make_client(&headers)?;
     // a web page (not a file): hand it to the extractor
     let (total, ranged) = match probe(&client, &url).await {
-        Err(e) if e == WEBPAGE => return add_extract(app, url).await,
+        Err(e) if e == WEBPAGE => {
+            return add_extract(app, url, Some(filename), directory, start_now, max_height).await
+        }
         other => other?,
     };
 
@@ -811,6 +876,8 @@ pub async fn add_download(
     let id = db
         .insert_download(&url, &path.to_string_lossy(), total, ranged, &ranges, &headers, "file")
         .map_err(|e| e.to_string())?;
+    let initial_status = if start_now { "queued" } else { "paused" };
+    db.save_progress(id, initial_status, &[]).ok();
 
     let job = Arc::new(Job {
         id,
@@ -822,13 +889,16 @@ pub async fn add_download(
         client,
         token: Mutex::new(CancellationToken::new()),
         running: AtomicBool::new(false),
-        status: Mutex::new("queued".to_string()),
+        status: Mutex::new(initial_status.to_string()),
         stream: None,
+        max_height: None,
     });
     state.jobs.lock().unwrap().insert(id, job.clone());
 
     emit(&app, &job, 0);
-    schedule(&app);
+    if start_now {
+        schedule(&app);
+    }
     Ok(id)
 }
 
@@ -880,6 +950,53 @@ pub fn resume_download(
     emit(&app, &job, 0);
     schedule(&app);
     Ok(())
+}
+
+#[tauri::command]
+pub fn pause_all(app: AppHandle, state: State<'_, Downloads>) {
+    let jobs: Vec<Arc<Job>> = state.jobs.lock().unwrap().values().cloned().collect();
+    for job in jobs {
+        if job.running.load(Ordering::SeqCst) {
+            job.token.lock().unwrap().cancel();
+        } else if *job.status.lock().unwrap() == "queued" {
+            *job.status.lock().unwrap() = "paused".to_string();
+            app.state::<Db>()
+                .save_progress(job.id, "paused", &job.done_vec())
+                .ok();
+            emit(&app, &job, 0);
+        }
+    }
+}
+
+#[tauri::command]
+pub fn resume_all(app: AppHandle, state: State<'_, Downloads>) {
+    let jobs: Vec<Arc<Job>> = state.jobs.lock().unwrap().values().cloned().collect();
+    for job in jobs {
+        let status = job.status.lock().unwrap().clone();
+        if !(status == "paused" || status.starts_with("error"))
+            || job.running.load(Ordering::SeqCst)
+        {
+            continue;
+        }
+
+        if job.stream.is_none() && !job.path.exists() {
+            for segment in &job.segments {
+                segment.done.store(0, Ordering::Relaxed);
+            }
+            if let Ok(file) = std::fs::File::create(&job.path) {
+                if let (Some(total), true) = (job.total, job.ranged) {
+                    let _ = file.set_len(total);
+                }
+            }
+        }
+
+        *job.status.lock().unwrap() = "queued".to_string();
+        app.state::<Db>()
+            .save_progress(job.id, "queued", &job.done_vec())
+            .ok();
+        emit(&app, &job, 0);
+    }
+    schedule(&app);
 }
 
 #[tauri::command]
@@ -998,6 +1115,7 @@ pub fn restore_downloads(app: &AppHandle) {
             running: AtomicBool::new(false),
             status: Mutex::new(status.to_string()),
             stream,
+            max_height: None,
         });
         state.jobs.lock().unwrap().insert(row.id, job);
     }

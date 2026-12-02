@@ -31,6 +31,9 @@ struct AppState {
 struct AddReq {
     url: String,
     filename: Option<String>,
+    directory: Option<String>,
+    start: Option<bool>,
+    max_height: Option<u32>,
     #[serde(default)]
     headers: HashMap<String, String>,
     kind: Option<String>,
@@ -139,8 +142,22 @@ async fn add(State(st): State<AppState>, Json(req): Json<AddReq>) -> Response {
         .filename
         .filter(|f| !f.trim().is_empty())
         .unwrap_or_else(|| name_from_url(&url));
+    let max_height = req
+        .max_height
+        .filter(|height| [360, 480, 720, 1080, 1440, 2160].contains(height));
 
-    match engine::add_download(&st.app, url.to_string(), filename, req.headers, req.kind).await {
+    match engine::add_download_with_options(
+        &st.app,
+        url.to_string(),
+        filename,
+        req.headers,
+        req.kind,
+        req.directory,
+        req.start.unwrap_or(true),
+        max_height,
+    )
+    .await
+    {
         Ok(id) => Json(json!({ "id": id })).into_response(),
         Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))).into_response(),
     }
@@ -148,6 +165,18 @@ async fn add(State(st): State<AppState>, Json(req): Json<AddReq>) -> Response {
 
 async fn list(State(st): State<AppState>) -> Json<Vec<engine::Progress>> {
     Json(engine::list_downloads(st.app.state::<engine::Downloads>()))
+}
+
+async fn download_folder(State(st): State<AppState>) -> Response {
+    match crate::settings::download_dir(&st.app) {
+        Ok(path) => Json(json!({ "directory": path.to_string_lossy() })).into_response(),
+        Err(error) => (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))).into_response(),
+    }
+}
+
+async fn choose_folder(State(st): State<AppState>) -> Json<serde_json::Value> {
+    let directory = crate::settings::pick_folder_for_app(&st.app).await;
+    Json(json!({ "directory": directory }))
 }
 
 async fn pause(State(st): State<AppState>, Path(id): Path<u32>) -> Response {
@@ -174,6 +203,8 @@ pub fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/ping", get(ping))
         .route("/api/add", post(add))
         .route("/api/downloads", get(list))
+        .route("/api/download-folder", get(download_folder))
+        .route("/api/choose-folder", post(choose_folder))
         .route("/api/downloads/:id/pause", post(pause))
         .route("/api/downloads/:id/resume", post(resume))
         .layer(middleware::from_fn_with_state(st.clone(), guard))

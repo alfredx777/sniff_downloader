@@ -3,7 +3,7 @@
   "name": "My IDM Integration",
   "version": "0.1.0",
   "description": "Sends downloads and detected media to the My IDM desktop app.",
-  "permissions": ["downloads", "cookies", "webRequest", "webNavigation", "storage"],
+  "permissions": ["downloads", "cookies", "webRequest", "webNavigation", "storage", "windows"],
   "host_permissions": ["<all_urls>"],
   "background": { "service_worker": "background.js" },
   "action": { "default_title": "My IDM", "default_popup": "popup.html" },

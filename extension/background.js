@@ -59,7 +59,7 @@ async function cookieHeader(url) {
   }
 }
 
-async function sendToApp({ url, filename, referer, kind }) {
+async function sendToApp({ url, filename, referer, kind, directory, start, maxHeight }) {
   const headers = { "User-Agent": navigator.userAgent };
   const cookie = await cookieHeader(url);
   if (cookie) headers.Cookie = cookie;
@@ -71,7 +71,25 @@ async function sendToApp({ url, filename, referer, kind }) {
       } catch {}
     }
   }
-  return api("/api/add", { method: "POST", body: { url, filename, headers, kind } });
+  return api("/api/add", {
+    method: "POST",
+    body: { url, filename, headers, kind, directory, start, max_height: maxHeight },
+  });
+}
+
+async function openDownloadDialog(item, referer) {
+  const requestId = crypto.randomUUID();
+  await chrome.storage.session.set({
+    ["download-dialog:" + requestId]: { item, referer },
+  });
+  await chrome.windows.create({
+    url: chrome.runtime.getURL("download.html?id=" + encodeURIComponent(requestId)),
+    type: "popup",
+    width: 620,
+    height: 590,
+    focused: true,
+  });
+  return { ok: true };
 }
 
 // ---------- capturing the browser's own downloads ----------
@@ -81,9 +99,14 @@ async function maybeCapture(item) {
   const url = item.finalUrl || item.url;
   if (!capture || !token || !/^https?:/i.test(url)) return;
 
+  const connection = await status();
+  if (!connection.running || !connection.authed) return;
   const filename = (item.filename || "").split(/[\\/]/).pop() || undefined;
-  await sendToApp({ url, filename, referer: item.referrer || undefined });
-  // only reached if the app accepted it
+  await openDownloadDialog(
+    { url, kind: "file", name: filename || nameFromUrl(url) || "download.bin", size: item.fileSize || 0 },
+    item.referrer || undefined
+  );
+  // Only take over after the details dialog has opened successfully.
   await chrome.downloads.cancel(item.id);
   await chrome.downloads.erase({ id: item.id });
 }
@@ -217,23 +240,30 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           streams: STREAM_KINDS,
         });
       } else if (msg.type === "download-page") {
-        const res = await api("/api/add", {
-          method: "POST",
-          body: { url: msg.url, kind: "ytdlp" },
-        });
-        sendResponse({ ok: true, id: res.id });
+        const title = sender.tab?.title || "video";
+        sendResponse(
+          await openDownloadDialog(
+            { url: msg.url, kind: "ytdlp", name: title + ".mp4", size: 0 },
+            sender.tab?.url || msg.url
+          )
+        );
       } else if (msg.type === "download") {
         const it = msg.item;
         const stream = it.kind === "hls" || it.kind === "dash";
         if (stream && !STREAM_KINDS.includes(it.kind)) {
           throw new Error("DASH downloads arrive in the next step");
         }
-        const referer = msg.referer || sender.tab?.url;
+        sendResponse(await openDownloadDialog(it, msg.referer || sender.tab?.url));
+      } else if (msg.type === "submit-download") {
+        const it = msg.item;
         const res = await sendToApp({
           url: it.url,
-          filename: it.name,
-          referer,
-          kind: stream ? it.kind : undefined,
+          filename: msg.filename,
+          referer: msg.referer,
+          kind: it.kind === "ytdlp" || it.kind === "hls" || it.kind === "dash" ? it.kind : undefined,
+          directory: msg.directory,
+          start: msg.start,
+          maxHeight: msg.maxHeight,
         });
         sendResponse({ ok: true, id: res.id });
       }

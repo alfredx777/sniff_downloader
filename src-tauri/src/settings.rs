@@ -21,6 +21,9 @@ pub struct Settings {
     pub connections: u32,
     pub speed_limit_kbps: u64,
     pub max_height: u32,
+    pub start_with_windows: bool,
+    /// Unix timestamp in milliseconds; queued downloads wait until this time.
+    pub schedule_at: Option<u64>,
 }
 
 impl Default for Settings {
@@ -31,6 +34,8 @@ impl Default for Settings {
             connections: 8,
             speed_limit_kbps: 0,
             max_height: 1080,
+            start_with_windows: false,
+            schedule_at: None,
         }
     }
 }
@@ -103,6 +108,7 @@ pub fn set_settings(
     state: tauri::State<'_, SettingsState>,
     settings: Settings,
 ) -> Result<(), String> {
+    let old = state.get();
     let mut s = settings;
     s.max_active = s.max_active.clamp(1, 8);
     s.connections = s.connections.clamp(1, 16);
@@ -118,6 +124,10 @@ pub fn set_settings(
         std::fs::create_dir_all(d).map_err(|e| format!("can't use that folder: {e}"))?;
     }
 
+    if old.start_with_windows != s.start_with_windows {
+        set_startup(s.start_with_windows)?;
+    }
+
     let json = serde_json::to_string_pretty(&s).map_err(|e| e.to_string())?;
     std::fs::write(&state.path, json).map_err(|e| e.to_string())?;
 
@@ -127,10 +137,68 @@ pub fn set_settings(
     Ok(())
 }
 
+fn set_startup(enabled: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::process::Command;
+        let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        if enabled {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let value = format!("\"{}\" --background", exe.display());
+            let output = Command::new("reg.exe")
+                .args(["add", key, "/v", "MyIDM", "/t", "REG_SZ", "/d", &value, "/f"])
+                .output()
+                .map_err(|e| format!("could not configure Windows startup: {e}"))?;
+            if !output.status.success() {
+                return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+            }
+        } else {
+            let _ = Command::new("reg.exe")
+                .args(["delete", key, "/v", "MyIDM", "/f"])
+                .output();
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        if enabled {
+            Err("start with Windows is only available on Windows".to_string())
+        } else {
+            Ok(())
+        }
+    }
+}
+
 #[tauri::command]
-pub async fn choose_folder() -> Option<String> {
-    rfd::AsyncFileDialog::new()
-        .pick_folder()
-        .await
-        .map(|h| h.path().to_string_lossy().into_owned())
+pub async fn choose_folder(app: AppHandle) -> Option<String> {
+    pick_folder_for_app(&app).await
+}
+
+pub async fn pick_folder_for_app(app: &AppHandle) -> Option<String> {
+    let window = app.get_webview_window("main");
+    let was_visible = window
+        .as_ref()
+        .and_then(|window| window.is_visible().ok())
+        .unwrap_or(false);
+
+    if let Some(window) = &window {
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+
+    let selected = match window.as_ref() {
+        Some(parent) => rfd::AsyncFileDialog::new()
+            .set_parent(parent)
+            .pick_folder()
+            .await,
+        None => rfd::AsyncFileDialog::new().pick_folder().await,
+    }
+    .map(|handle| handle.path().to_string_lossy().into_owned());
+
+    if !was_visible {
+        if let Some(window) = window {
+            let _ = window.hide();
+        }
+    }
+    selected
 }
