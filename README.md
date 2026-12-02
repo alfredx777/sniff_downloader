@@ -48,6 +48,20 @@ The extension is not currently published to the Chrome Web Store. For a local de
 
 After changing extension files, use the reload button for the extension on `chrome://extensions`. After changing Rust-side desktop code, restart the desktop app.
 
+## Windows distribution
+
+Build a Windows x64 installer with:
+
+```sh
+npm run tauri build
+```
+
+The installer bundles the yt-dlp, Deno, and LGPL FFmpeg runtime files used by website and stream downloads. Tauri's offline WebView2 installer is also embedded, so installation does not need to download WebView2 separately. The extension source is placed in the install resources under `resources/extension`.
+
+Chrome still requires the user to install and approve an extension. Since Veloce does not have a Chrome Web Store listing, the bundled extension must currently be loaded as an unpacked extension from `resources/extension` with Developer mode enabled. The desktop app and its direct-download features work without installing the extension; browser handoff requires both Chrome's extension and Veloce running in the system tray.
+
+The current bundled runtime assets target Windows x64. The installer is larger because it includes the offline WebView2 installer and the media download tools. Third-party notices for bundled tools are in `src-tauri/resources/THIRD_PARTY_NOTICES.md`.
+
 ## Development setup
 
 ### Requirements
@@ -55,8 +69,7 @@ After changing extension files, use the reload button for the extension on `chro
 - Node.js and npm
 - Rust and Cargo
 - The platform prerequisites for Tauri desktop development. On Windows, this includes the Microsoft C++ build tools and WebView2 runtime.
-- `yt-dlp` for website extraction downloads. The app looks beside its executable first and then on `PATH`.
-- `ffmpeg` for joining downloaded stream tracks. The app looks beside its executable first and then on `PATH`.
+- `yt-dlp`, Deno, and FFmpeg are bundled for Windows release builds. Development can use these bundled files or find the tools on `PATH`.
 
 Install JavaScript dependencies:
 
@@ -117,8 +130,8 @@ The API listens on loopback rather than a public network interface. Normal API c
 
 ## Current limitations
 
-- The extension is distributed as source in this repository and must be loaded as an unpacked extension. There is no Chrome Web Store listing or automatic extension installation prompt yet.
-- Website extraction depends on `yt-dlp`; stream track joining depends on `ffmpeg`. These tools are not bundled automatically by this repository's current setup.
+- The extension is distributed with the Windows installer as source and must be loaded into Chrome as an unpacked extension. There is no Chrome Web Store listing or automatic extension installation prompt yet.
+- Windows x64 release builds include yt-dlp, Deno, FFmpeg, and an offline WebView2 installer. Other operating systems and CPU architectures need their own matching runtime bundles.
 - Live streams, DRM-protected streams, and HLS byte-range playlists are not supported.
 - Browser handoff and scheduled downloads only work while the desktop app process is running. The tray keeps it running when the main window is hidden.
 

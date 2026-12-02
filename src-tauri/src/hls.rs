@@ -444,7 +444,18 @@ pub fn find_ffmpeg() -> PathBuf {
             if p.exists() {
                 return p;
             }
+            let resource = dir.join("resources").join("ffmpeg").join(name);
+            if resource.is_file() {
+                return resource;
+            }
         }
+    }
+    let development_resource = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("resources")
+        .join("ffmpeg")
+        .join(name);
+    if development_resource.is_file() {
+        return development_resource;
     }
     PathBuf::from("ffmpeg") // fall back to PATH
 }
@@ -468,7 +479,7 @@ pub async fn mux(inputs: &[PathBuf], out: &Path) -> Result<(), String> {
 
     let output = cmd.output().await.map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
-            "ffmpeg not found. Install it (winget install Gyan.FFmpeg) or bundle it with the app"
+            "FFmpeg is missing. Repair or reinstall Veloce to restore its bundled download tools."
                 .to_string()
         } else {
             format!("could not run ffmpeg: {e}")

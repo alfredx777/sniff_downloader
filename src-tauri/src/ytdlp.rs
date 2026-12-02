@@ -54,7 +54,17 @@ fn find_ytdlp() -> PathBuf {
             if p.exists() {
                 return p;
             }
+            let resource = dir.join("resources").join(name);
+            if resource.is_file() {
+                return resource;
+            }
         }
+    }
+    let development_resource = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("resources")
+        .join(name);
+    if development_resource.is_file() {
+        return development_resource;
     }
     PathBuf::from("yt-dlp") // fall back to PATH
 }
@@ -68,8 +78,14 @@ fn find_deno() -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             candidates.push(dir.join(name));
+            candidates.push(dir.join("resources").join(name));
         }
     }
+    candidates.push(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join(name),
+    );
     if let Some(home) = std::env::var_os("USERPROFILE") {
         candidates.push(PathBuf::from(home).join(".deno").join("bin").join(name));
     }
@@ -111,7 +127,7 @@ fn command() -> tokio::process::Command {
 
 fn spawn_error(e: std::io::Error) -> String {
     if e.kind() == std::io::ErrorKind::NotFound {
-        "yt-dlp not found. Install it (winget install yt-dlp.yt-dlp) or bundle it with the app"
+        "yt-dlp is missing. Repair or reinstall Veloce to restore its bundled download tools."
             .to_string()
     } else {
         format!("could not run yt-dlp: {e}")
@@ -141,7 +157,7 @@ fn explain(stderr: &str) -> String {
         return format!("{msg} (this needs a signed-in session, which isn't supported yet)");
     }
     if stderr.contains("JavaScript runtime") {
-        return format!("{msg} (YouTube needs a JavaScript runtime: winget install DenoLand.Deno)");
+        return format!("{msg} (the bundled JavaScript runtime may be missing; repair or reinstall Veloce)");
     }
     msg
 }
