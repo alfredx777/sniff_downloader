@@ -505,7 +505,9 @@
                 </td>
 
                 <td class="col-size mono">
-                  {#if item.total}
+                  {#if item.status === "done"}
+                    {size(item.downloaded)}
+                  {:else if item.total}
                     {size(item.downloaded)} / {size(item.total)}
                   {:else}
                     {size(item.downloaded)}
@@ -950,6 +952,8 @@
     letter-spacing: 0.06em;
     color: var(--muted);
     padding: 4px 6px;
+    text-decoration: underline;
+    text-underline-offset: 4px;
   }
 
   .side-item {
@@ -962,7 +966,7 @@
     border: none;
     background: transparent;
     color: var(--text);
-    font-size: 0.8rem;
+    font-size: 0.74rem;
     cursor: pointer;
     text-align: left;
   }
@@ -985,7 +989,7 @@
   }
 
   .count {
-    font-size: 0.72rem;
+    font-size: 0.68rem;
     color: var(--muted);
     font-variant-numeric: tabular-nums;
   }
@@ -1024,12 +1028,12 @@
     font-size: 0.8rem;
   }
 
-  th:nth-child(1), td:nth-child(1) { width: 31%; }
-  th:nth-child(2), td:nth-child(2) { width: 17%; }
-  th:nth-child(3), td:nth-child(3) { width: 14%; }
-  th:nth-child(4), td:nth-child(4) { width: 12%; }
-  th:nth-child(5), td:nth-child(5) { width: 9%; }
-  th:nth-child(6), td:nth-child(6) { width: 17%; }
+  th:nth-child(1), td:nth-child(1) { width: 70%; }
+  th:nth-child(2), td:nth-child(2) { width: 14%; }
+  th:nth-child(3), td:nth-child(3) { width: 12%; }
+  th:nth-child(4), td:nth-child(4) { width: 8%; }
+  th:nth-child(5), td:nth-child(5) { width: 8%; }
+  th:nth-child(6), td:nth-child(6) { width: 15%; }
 
   thead th {
     position: sticky;
@@ -1042,6 +1046,13 @@
     text-align: left;
     padding: 7px 6px;
     border-bottom: 1px solid var(--border);
+  }
+
+  thead th:not(:first-child) {
+    padding-right: 4px;
+    padding-left: 4px;
+    font-size: 0.66rem;
+    letter-spacing: 0.015em;
   }
 
   tbody tr {
@@ -1058,8 +1069,29 @@
   }
 
   td {
-    padding: 8px 6px;
+    padding: 8px 4px;
     vertical-align: middle;
+  }
+
+  td.col-size,
+  td.col-rate,
+  td.col-eta {
+    font-size: 0.7rem;
+    letter-spacing: 0.01em;
+  }
+
+  td.col-name {
+    padding-right: 16px;
+  }
+
+  td.col-status {
+    padding-right: 4px;
+    padding-left: 4px;
+  }
+
+  td.col-actions {
+    padding-right: 4px;
+    padding-left: 4px;
   }
 
   .mono {
@@ -1137,46 +1169,35 @@
 
   .badge {
     display: inline-block;
-    padding: 2px 8px;
-    border-radius: 999px;
-    font-size: 0.7rem;
+    font-size: 0.72rem;
     font-weight: 600;
     text-transform: capitalize;
-    background: var(--panel-2);
     color: var(--muted);
-    border: 1px solid var(--border);
   }
 
   .badge.downloading {
-    background: rgba(59, 130, 246, 0.16);
     color: var(--accent);
-    border-color: transparent;
   }
 
   .badge.done {
-    background: rgba(34, 197, 94, 0.16);
     color: var(--ok);
-    border-color: transparent;
   }
 
   .badge.paused {
-    background: rgba(234, 179, 8, 0.16);
     color: var(--warn);
-    border-color: transparent;
   }
 
   .badge.error {
-    background: rgba(239, 68, 68, 0.16);
     color: var(--err);
-    border-color: transparent;
   }
 
   .action-group,
   .confirm-group {
     display: flex;
     align-items: center;
-    gap: 2px;
-    justify-content: flex-end;
+    gap: 4px;
+    justify-content: flex-start;
+    margin-left: -5px;
     white-space: nowrap;
   }
 
@@ -1237,12 +1258,12 @@
   }
 
   .btn-sm {
-    padding: 4px 8px;
+    padding: 4px 4px;
     border-radius: 6px;
     border: 1px solid var(--border);
     background: var(--panel);
     color: var(--text);
-    font-size: 0.72rem;
+    font-size: 0.66rem;
     cursor: pointer;
   }
 
@@ -1259,7 +1280,7 @@
   .btn-icon {
     display: inline-flex;
     align-items: center;
-    padding: 4px 6px;
+    padding: 4px 4px;
     border-radius: 6px;
     border: 1px solid transparent;
     background: transparent;
