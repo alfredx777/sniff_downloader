@@ -21,14 +21,16 @@ async function getSettings() {
   return chrome.storage.local.get({ base: DEFAULT_BASE, token: "", capture: true, pairingId: "" });
 }
 
-const PAIR_ALARM = "my-idm-pairing";
+const PAIR_ALARM = "veloce-pairing";
+// Clear the pre-rebrand alarm left by an existing unpacked install.
+chrome.alarms.clear("my-idm-pairing");
 
 async function checkPairing() {
   const { base, pairingId } = await getSettings();
   if (!pairingId) { await chrome.alarms.clear(PAIR_ALARM); return; }
   try {
     const response = await fetch(`${base}/api/pair/${encodeURIComponent(pairingId)}`);
-    if (!response.ok) throw new Error(`My IDM pairing check failed (${response.status})`);
+    if (!response.ok) throw new Error(`Veloce pairing check failed (${response.status})`);
     const result = await response.json();
     if (result.status === "approved" && result.token) {
       await chrome.storage.local.set({ token: result.token, pairingId: "", pairingError: "", pairingResult: "connected" });
@@ -50,7 +52,7 @@ async function startPairing() {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name: chrome.runtime.getManifest().name }),
   });
-  if (!response.ok) throw new Error(response.status === 403 ? "Could not verify the extension origin" : "Could not reach My IDM");
+  if (!response.ok) throw new Error(response.status === 403 ? "Could not verify the extension origin" : "Could not reach Veloce");
   const { id } = await response.json();
   await chrome.storage.local.set({ pairingId: id, pairingError: "", pairingResult: "waiting" });
   await chrome.alarms.create(PAIR_ALARM, { periodInMinutes: 0.5 });

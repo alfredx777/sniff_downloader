@@ -1,7 +1,7 @@
 {
-  "name": "idm-clone",
+  "name": "veloce",
   "version": "0.1.0",
-  "description": "",
+  "description": "A Windows desktop download manager with browser integration.",
   "type": "module",
   "scripts": {
     "dev": "vite dev",

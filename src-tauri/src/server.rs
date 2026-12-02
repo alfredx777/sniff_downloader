@@ -196,7 +196,7 @@ async fn pair_status(State(st): State<AppState>, Path(id): Path<String>, headers
 }
 
 async fn ping() -> Json<serde_json::Value> {
-    Json(json!({ "app": "my-idm", "version": env!("CARGO_PKG_VERSION") }))
+    Json(json!({ "app": "veloce", "version": env!("CARGO_PKG_VERSION") }))
 }
 
 async fn add(State(st): State<AppState>, Json(req): Json<AddReq>) -> Response {

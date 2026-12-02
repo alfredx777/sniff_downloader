@@ -1,6 +1,6 @@
 (() => {
-  if (window.__myIdm) return;
-  window.__myIdm = true;
+  if (window.__veloceExtension) return;
+  window.__veloceExtension = true;
 
   const ICON = { video: "🎬", audio: "🎵", hls: "📺", dash: "📺" };
 
@@ -135,7 +135,7 @@
   function render(res) {
     menu.replaceChildren();
     if (!res || res.error) return menu.append(note("Extension not responding. Reload this page."));
-    if (!res.running) return menu.append(note("My IDM isn't running. Open the app and try again."));
+    if (!res.running) return menu.append(note("Veloce isn't running. Open the app and try again."));
     if (!res.authed)
       return menu.append(note("Not paired yet. Click the extension icon and paste the token from the app."));
 

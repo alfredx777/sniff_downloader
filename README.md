@@ -1,6 +1,6 @@
-# My IDM
+# Veloce
 
-My IDM is a Windows desktop download manager built with Tauri, Rust, and Svelte. It combines a persistent desktop download queue with an optional Chrome extension that can send browser downloads and detected media to the app. The current desktop interface uses the **VELOCE** name and styling in places; the browser integration and local API use **My IDM**.
+Veloce is a Windows desktop download manager built with Tauri, Rust, and Svelte. It combines a persistent desktop download queue with an optional Chrome extension that can send browser downloads and detected media to the app.
 
 ## What it does
 
@@ -30,7 +30,7 @@ The extension needs the desktop app running in the background to hand off downlo
 
 ### Pairing and background operation
 
-- Connect the extension by choosing **Connect to My IDM** in its popup, then approving the request in the desktop app. No manual token copy is required.
+- Connect the extension by choosing **Connect to Veloce** in its popup, then approving the request in the desktop app. No manual token copy is required.
 - The app displays the requesting extension's origin and offers **Allow** or **Deny**. Pairing requests expire after three minutes. Once approved, the extension stores the token locally and reconnects automatically.
 - The desktop app has a Windows system tray icon. Closing its window hides it in the tray, and the tray menu can reopen or exit the app.
 - Enable **Start with Windows** in Settings to start the app in the background at sign-in.
@@ -40,10 +40,10 @@ The extension needs the desktop app running in the background to hand off downlo
 
 The extension is not currently published to the Chrome Web Store. For a local development install:
 
-1. Start My IDM and leave it running (it may be minimized to the system tray).
+1. Start Veloce and leave it running (it may be minimized to the system tray).
 2. In Chrome, open `chrome://extensions` and turn on **Developer mode**.
 3. Choose **Load unpacked** and select this repository's `extension` directory.
-4. Open the My IDM extension popup, select **Connect to My IDM**, then approve the request shown by the desktop app.
+4. Open the Veloce Browser Integration popup, select **Connect to Veloce**, then approve the request shown by the desktop app.
 5. Enable **Take over browser downloads** in the popup if you want the extension to intercept ordinary browser downloads.
 
 After changing extension files, use the reload button for the extension on `chrome://extensions`. After changing Rust-side desktop code, restart the desktop app.
@@ -103,7 +103,7 @@ The desktop app serves its extension API at `http://127.0.0.1:17890`. Its routes
 
 | Route | Purpose |
 | --- | --- |
-| `GET /api/ping` | Check whether My IDM is running |
+| `GET /api/ping` | Check whether Veloce is running |
 | `POST /api/pair` | Create an extension connection request |
 | `GET /api/pair/{id}` | Check a pairing request; returns the token only after approval |
 | `POST /api/add` | Add a download with optional filename, folder, headers, type, and start state |

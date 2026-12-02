@@ -145,14 +145,21 @@ fn set_startup(enabled: bool) -> Result<(), String> {
         if enabled {
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
             let value = format!("\"{}\" --background", exe.display());
+            // Remove the old value from before the Veloce rebrand.
+            let _ = Command::new("reg.exe")
+                .args(["delete", key, "/v", "MyIDM", "/f"])
+                .output();
             let output = Command::new("reg.exe")
-                .args(["add", key, "/v", "MyIDM", "/t", "REG_SZ", "/d", &value, "/f"])
+                .args(["add", key, "/v", "Veloce", "/t", "REG_SZ", "/d", &value, "/f"])
                 .output()
                 .map_err(|e| format!("could not configure Windows startup: {e}"))?;
             if !output.status.success() {
                 return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
             }
         } else {
+            let _ = Command::new("reg.exe")
+                .args(["delete", key, "/v", "Veloce", "/f"])
+                .output();
             let _ = Command::new("reg.exe")
                 .args(["delete", key, "/v", "MyIDM", "/f"])
                 .output();

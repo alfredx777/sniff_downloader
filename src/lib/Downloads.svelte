@@ -2,7 +2,6 @@
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import { onMount } from "svelte";
-  import Zap from "@lucide/svelte/icons/zap";
   import Plus from "@lucide/svelte/icons/plus";
   import Play from "@lucide/svelte/icons/play";
   import Pause from "@lucide/svelte/icons/pause";
@@ -269,14 +268,6 @@
 <div class="app-shell" class:light={!darkTheme}>
   <!-- Top Command Toolbar -->
   <header class="toolbar">
-    <div class="brand">
-      <div class="brand-mark">⚡</div>
-      <div>
-        <div class="brand-name">VELOCE</div>
-        <div class="brand-sub">Turbo Transfer Engine</div>
-      </div>
-    </div>
-
     <div class="tool-actions">
       <button
         class="tool-btn"
@@ -781,35 +772,6 @@
     background: var(--panel);
     border-bottom: 1px solid var(--border);
     flex-wrap: wrap;
-  }
-
-  .brand {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-  }
-
-  .brand-mark {
-    width: 32px;
-    height: 32px;
-    border-radius: 8px;
-    display: grid;
-    place-items: center;
-    background: linear-gradient(135deg, var(--accent), #06b6d4);
-    color: #fff;
-    font-size: 1rem;
-    font-weight: 700;
-  }
-
-  .brand-name {
-    font-size: 0.92rem;
-    font-weight: 800;
-    letter-spacing: 0.08em;
-  }
-
-  .brand-sub {
-    font-size: 0.7rem;
-    color: var(--muted);
   }
 
   .tool-actions {

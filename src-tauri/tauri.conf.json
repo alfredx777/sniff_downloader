@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "idm-clone",
+  "productName": "Veloce",
   "version": "0.1.0",
   "identifier": "com.adama.idm-clone",
   "build": {
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "idm-clone",
+        "title": "Veloce",
         "width": 800,
         "height": 600,
         "visible": false

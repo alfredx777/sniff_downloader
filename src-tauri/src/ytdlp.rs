@@ -12,7 +12,7 @@ const FORMAT: &str =
     "bv*[vcodec^=avc1]+ba[acodec^=mp4a]/bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b";
 
 /// One easy-to-parse line per progress update.
-const PROGRESS: &str = "download:MYIDM|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.filename)s";
+const PROGRESS: &str = "download:VELOCE|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.filename)s";
 
 /// yt-dlp format choice capped at `max_height` pixels (0 = default).
 /// Up to 1080p it prefers H.264/AAC, which plays everywhere. Above that, YouTube only
@@ -290,7 +290,7 @@ pub async fn download(
             }
             line = lines.next_line() => match line {
                 Ok(Some(l)) => {
-                    if let Some(rest) = l.strip_prefix("MYIDM|") {
+                    if let Some(rest) = l.strip_prefix("VELOCE|") {
                         let mut p = rest.splitn(5, '|');
                         let dl = num(p.next());
                         let total = num(p.next());

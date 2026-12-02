@@ -23,7 +23,7 @@ pub fn run() {
             app.manage(db::Db::open(&dir.join("downloads.db"))?);
             app.manage(settings::SettingsState::load(&dir.join("settings.json")));
 
-            let open = MenuItem::with_id(app, "open", "Open My IDM", true, None::<&str>)?;
+            let open = MenuItem::with_id(app, "open", "Open Veloce", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Exit", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open, &quit])?;
             let icon = app
@@ -33,7 +33,7 @@ pub fn run() {
             TrayIconBuilder::new()
                 .icon(icon)
                 .menu(&menu)
-                .tooltip("My IDM")
+                .tooltip("Veloce")
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "open" => {
                         if let Some(window) = app.get_webview_window("main") {

@@ -2041,29 +2041,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 
 [[package]]
-name = "idm-clone"
-version = "0.1.0"
-dependencies = [
- "aes",
- "axum",
- "cbc",
- "futures-util",
- "percent-encoding",
- "rand 0.8.8",
- "reqwest 0.12.28",
- "rfd",
- "roxmltree",
- "rusqlite",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-opener",
- "tokio",
- "tokio-util",
-]
-
-[[package]]
 name = "idna"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5085,6 +5062,29 @@ name = "vcpkg"
 version = "0.2.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
+
+[[package]]
+name = "veloce"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "axum",
+ "cbc",
+ "futures-util",
+ "percent-encoding",
+ "rand 0.8.8",
+ "reqwest 0.12.28",
+ "rfd",
+ "roxmltree",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-opener",
+ "tokio",
+ "tokio-util",
+]
 
 [[package]]
 name = "version-compare"

@@ -16,7 +16,7 @@ async function api(path, { method = "GET", body } = {}) {
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || `My IDM replied ${response.status}`);
+  if (!response.ok) throw new Error(data.error || `Veloce replied ${response.status}`);
   return data;
 }
 
@@ -45,13 +45,13 @@ async function initialize() {
   $("category").value = category;
 
   const ping = await fetch(base + "/api/ping");
-  if (!ping.ok) throw new Error("My IDM is not responding. Start the app and try again.");
-  if (!token) throw new Error("Connect the browser extension to My IDM before downloading.");
+  if (!ping.ok) throw new Error("Veloce is not responding. Start the app and try again.");
+  if (!token) throw new Error("Connect the browser extension to Veloce before downloading.");
   await api("/api/downloads");
   const folder = await api("/api/download-folder");
   rootFolder = folder.directory;
   $("directory").value = folderForCategory(category);
-  $("status").textContent = "Connected to My IDM";
+  $("status").textContent = "Connected to Veloce";
 }
 
 async function browse() {
@@ -75,7 +75,7 @@ async function submit(start) {
     return;
   }
   for (const button of [$("later"), $("start"), $("cancel")]) button.disabled = true;
-  $("error").textContent = "Sending to My IDM…";
+  $("error").textContent = "Sending to Veloce…";
   try {
     const result = await chrome.runtime.sendMessage({
       type: "submit-download",

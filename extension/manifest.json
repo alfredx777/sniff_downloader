@@ -1,12 +1,12 @@
 {
   "manifest_version": 3,
-  "name": "My IDM Integration",
+  "name": "Veloce",
   "version": "0.1.0",
-  "description": "Sends downloads and detected media to the My IDM desktop app.",
+  "description": "Sends browser downloads and detected media to the Veloce desktop app.",
   "permissions": ["downloads", "cookies", "webRequest", "webNavigation", "storage", "windows", "alarms"],
   "host_permissions": ["<all_urls>"],
   "background": { "service_worker": "background.js" },
-  "action": { "default_title": "My IDM", "default_popup": "popup.html" },
+  "action": { "default_title": "Veloce", "default_popup": "popup.html" },
   "content_scripts": [
     {
       "matches": ["<all_urls>"],

@@ -25,14 +25,14 @@ async function refresh() {
     pairStatus.textContent = pairing?.error
       ? `Can't check approval: ${pairing.error}`
       : pairing?.waiting
-        ? "Waiting for approval in My IDM…"
+        ? "Waiting for approval in Veloce…"
         : pairing?.result === "expired"
           ? "That request expired. Click Connect to try again."
           : pairing?.result === "denied"
             ? "The request was denied. Click Connect to try again."
             : "";
   }
-  $("connect").textContent = pairing?.waiting ? "Request sent" : pairing?.connected ? "Connected" : "Connect to My IDM";
+  $("connect").textContent = pairing?.waiting ? "Request sent" : pairing?.connected ? "Connected" : "Connect to Veloce";
   $("connect").disabled = !!pairing?.waiting || !!pairing?.connected;
 
   if (!res || res.error) {
