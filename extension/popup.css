@@ -1,48 +1,109 @@
 :root {
-  --bg: #ffffff;
-  --fg: #1c1e21;
-  --muted: #6b7280;
-  --line: #e2e4e8;
-  --accent: #2563eb;
+  color-scheme: light;
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --elevated: #f1f3f5;
+  --text: #1a202c;
+  --secondary: #4a5568;
+  --muted: #8792a2;
+  --border: #e5e7eb;
+  --control-border: #d8dce3;
+  --accent: #2b6cb0;
+  --accent-hover: #2c5282;
+  --ok: #2f855a;
+  --ok-bg: rgba(47, 133, 90, 0.08);
+  --warn: #b7791f;
+  --warn-bg: rgba(183, 121, 31, 0.1);
+  --danger: #c53030;
+  --danger-bg: rgba(197, 48, 48, 0.08);
 }
+
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #20232a;
-    --fg: #e8eaed;
-    --muted: #9aa0a6;
-    --line: #32363e;
-    --accent: #5b8cff;
+    color-scheme: dark;
+    --bg: #141619;
+    --surface: #191c20;
+    --elevated: #20242a;
+    --text: #e2e8f0;
+    --secondary: #94a0b2;
+    --muted: #5f6978;
+    --border: #262a32;
+    --control-border: #303641;
+    --accent: #4a80bc;
+    --accent-hover: #5a90cc;
+    --ok: #63b385;
+    --ok-bg: rgba(99, 179, 133, 0.1);
+    --warn: #cfa044;
+    --warn-bg: rgba(207, 160, 68, 0.12);
+    --danger: #e06c6c;
+    --danger-bg: rgba(224, 108, 108, 0.12);
   }
 }
+
+* { box-sizing: border-box; }
+
 body {
   width: 360px;
   margin: 0;
   padding: 14px;
   background: var(--bg);
-  color: var(--fg);
+  color: var(--text);
   font: 13px system-ui, "Segoe UI", sans-serif;
 }
+
 h1 { margin: 0 0 8px; font-size: 16px; }
 h2 { margin: 14px 0 6px; font-size: 12px; color: var(--muted); text-transform: uppercase; }
-.status { padding: 6px 10px; border-radius: 6px; background: var(--line); }
-.status.ok { background: #dcfce7; color: #15803d; }
-.status.warn { background: #fef3c7; color: #b45309; }
-.status.bad { background: #fee2e2; color: #b91c1c; }
+
+.status {
+  padding: 6px 10px;
+  border: 1px solid var(--control-border);
+  border-radius: 6px;
+  background: var(--elevated);
+  color: var(--secondary);
+}
+.status.ok { background: var(--ok-bg); color: var(--ok); border-color: transparent; }
+.status.warn { background: var(--warn-bg); color: var(--warn); border-color: transparent; }
+.status.bad { background: var(--danger-bg); color: var(--danger); border-color: transparent; }
+#pairing-status:empty { display: none; }
+
 details { margin: 10px 0; }
-summary { cursor: pointer; color: var(--muted); }
-label { display: block; margin-top: 8px; color: var(--muted); }
+summary { cursor: pointer; color: var(--secondary); }
+label { display: block; margin-top: 8px; color: var(--secondary); }
 label input:not([type="checkbox"]) {
-  display: block; width: 100%; box-sizing: border-box; margin-top: 3px; padding: 7px 8px;
-  border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg);
+  display: block;
+  width: 100%;
+  margin-top: 3px;
+  padding: 7px 8px;
+  border: 1px solid var(--control-border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
 }
-.check { color: var(--fg); }
+input:focus-visible, button:focus-visible, summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.check { color: var(--text); }
+
 button {
-  padding: 5px 10px; border: 1px solid var(--line); border-radius: 6px;
-  background: var(--bg); color: var(--fg); cursor: pointer;
+  padding: 5px 10px;
+  border: 1px solid var(--control-border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
 }
-button.primary { margin-top: 8px; background: var(--accent); border-color: var(--accent); color: #fff; }
-button:disabled { opacity: 0.5; cursor: default; }
-.row { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+button:hover:not(:disabled) { background: var(--elevated); }
+button.primary {
+  margin-top: 8px;
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #f8fafc;
+}
+button.primary:hover:not(:disabled) { background: var(--accent-hover); }
+button:disabled { opacity: 0.55; cursor: default; }
+
+.row { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--border); }
 .row .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row small { color: var(--muted); }
 .empty { color: var(--muted); }

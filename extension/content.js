@@ -35,16 +35,23 @@
     <style>
       button { font: 600 12px system-ui, sans-serif; cursor: pointer; }
       #btn { position: fixed; display: none; padding: 6px 10px; border: 0; border-radius: 6px;
-             background: #2563eb; color: #fff; box-shadow: 0 2px 8px rgba(0,0,0,.4); }
+             background: #4a80bc; color: #f8fafc; box-shadow: 0 2px 8px rgba(0,0,0,.28); }
       #menu { position: fixed; display: none; min-width: 240px; max-width: 340px; padding: 6px;
-              border-radius: 8px; background: #1f2430; color: #fff; font: 12px system-ui, sans-serif;
-              box-shadow: 0 4px 16px rgba(0,0,0,.5); }
+              border: 1px solid #303641; border-radius: 8px; background: #191c20; color: #e2e8f0; font: 12px system-ui, sans-serif;
+              box-shadow: 0 4px 16px rgba(0,0,0,.38); }
       .it { display: block; width: 100%; text-align: left; padding: 7px 8px; border: 0;
-            border-radius: 6px; background: transparent; color: #fff; }
-      .it:hover:not([disabled]) { background: #2f3646; }
+            border-radius: 6px; background: transparent; color: #e2e8f0; }
+      .it:hover:not([disabled]) { background: #1e2228; }
       .it[disabled] { opacity: .55; cursor: default; }
       .msg { padding: 8px; color: #cbd5e1; }
-      small { color: #94a3b8; margin-left: 6px; font-weight: 400; }
+      small { color: #94a0b2; margin-left: 6px; font-weight: 400; }
+      @media (prefers-color-scheme: light) {
+        #btn { background: #2b6cb0; }
+        #menu { border-color: #d8dce3; background: #fff; color: #1a202c; }
+        .it { color: #1a202c; }
+        .it:hover:not([disabled]) { background: #f8fafc; }
+        .msg, small { color: #4a5568; }
+      }
     </style>
     <button id="btn">⬇ Download</button>
     <div id="menu"></div>`;

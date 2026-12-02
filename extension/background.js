@@ -219,7 +219,7 @@ function addMedia(tabId, m) {
     list.push({ ...m, name });
     if (list.length > MAX_PER_TAB) list.shift();
     await chrome.storage.session.set({ [key]: list });
-    chrome.action.setBadgeBackgroundColor({ tabId, color: "#2563eb" });
+    chrome.action.setBadgeBackgroundColor({ tabId, color: "#4A80BC" });
     chrome.action.setBadgeText({ tabId, text: String(list.length) });
   });
 }
