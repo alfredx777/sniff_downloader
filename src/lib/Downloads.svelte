@@ -142,17 +142,6 @@
   const label = (s: string) =>
     s === "done" ? "Completed" : s.startsWith("error") ? "Error" : s;
 
-  function threadProgress(item: Item, threadIdx: number): number {
-    const conns = Math.max(1, cfg?.connections ?? 8);
-    const overall = pct(item) ?? (item.status === "done" ? 100 : 0);
-    const slice = 100 / conns;
-    const start = threadIdx * slice;
-    const end = (threadIdx + 1) * slice;
-    if (overall >= end) return 100;
-    if (overall <= start) return 0;
-    return ((overall - start) / slice) * 100;
-  }
-
   onMount(() => {
     const refreshPairRequests = () =>
       invoke<PairRequest[]>("list_pairing_requests")
@@ -607,34 +596,11 @@
         </table>
       </div>
 
-      <!-- Multi-Thread Connection Inspector -->
+      <!-- Full filename preview for the selected download -->
       {#if selectedItem}
-        {@const threadCount = Math.max(1, cfg?.connections ?? 8)}
-        <section class="inspector">
-          <div class="inspector-head">
-            <span>
-              Connection Segments — <strong>{selectedItem.name}</strong>
-            </span>
-            <span class="mono">
-              {selectedItem.status === "done"
-                ? `${threadCount} segments complete`
-                : `${threadCount} active segments · ${size(selectedItem.downloaded)} transferred`}
-            </span>
-          </div>
-          <div class="segments-grid">
-            {#each Array.from({ length: threadCount }, (_, idx) => idx) as segIdx}
-              {@const segPct = threadProgress(selectedItem, segIdx)}
-              <div class="segment-box">
-                <div class="segment-top">
-                  <span>#{segIdx + 1}</span>
-                  <span class="mono">{Math.round(segPct)}%</span>
-                </div>
-                <div class="segment-bar">
-                  <div class="segment-fill" style="width: {segPct}%"></div>
-                </div>
-              </div>
-            {/each}
-          </div>
+        <section class="file-preview" aria-live="polite">
+          <span class="preview-label">Selected file</span>
+          <span class="preview-name" title={selectedItem.name}>{selectedItem.name}</span>
         </section>
       {/if}
     </main>
@@ -1220,54 +1186,29 @@
     color: var(--muted);
   }
 
-  /* Inspector */
-  .inspector {
+  /* Full filename preview */
+  .file-preview {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
     background: var(--panel);
     border-top: 1px solid var(--border);
-    padding: 10px 14px;
+    padding: 8px 14px;
+    min-width: 0;
   }
 
-  .inspector-head {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 10px;
-    font-size: 0.76rem;
-    margin-bottom: 8px;
-  }
-
-  .segments-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
-    gap: 6px;
-  }
-
-  .segment-box {
-    background: var(--panel-2);
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    padding: 5px 7px;
-  }
-
-  .segment-top {
-    display: flex;
-    justify-content: space-between;
-    font-size: 0.68rem;
+  .preview-label {
+    flex: none;
     color: var(--muted);
-    margin-bottom: 4px;
+    font-size: 0.72rem;
+    font-weight: 600;
   }
 
-  .segment-bar {
-    height: 4px;
-    background: var(--border);
-    border-radius: 999px;
-    overflow: hidden;
-  }
-
-  .segment-fill {
-    height: 100%;
-    background: var(--ok);
-    transition: width 0.2s ease;
+  .preview-name {
+    min-width: 0;
+    color: var(--text);
+    font-size: 0.78rem;
+    overflow-wrap: anywhere;
   }
 
   /* Buttons */
