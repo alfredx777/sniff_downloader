@@ -1264,15 +1264,17 @@
   }
 
   .badge.done {
-    background: var(--status-complete-bg);
+    padding: 0;
+    border: 0;
+    background: transparent;
     color: var(--status-complete);
-    border-color: transparent;
   }
 
   .badge.paused {
-    background: var(--status-paused-bg);
+    padding: 0;
+    border: 0;
+    background: transparent;
     color: var(--status-paused);
-    border-color: transparent;
   }
 
   .badge.error {
