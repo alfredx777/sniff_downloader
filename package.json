@@ -1,6 +1,6 @@
 {
   "name": "veloce",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "description": "A Windows desktop download manager with browser integration.",
   "type": "module",
   "scripts": {
@@ -16,7 +16,10 @@
   "dependencies": {
     "@lucide/svelte": "^1.86.0",
     "@tauri-apps/api": "^2",
-    "@tauri-apps/plugin-opener": "^2"
+    "@tauri-apps/plugin-notification": "^2.8.1",
+    "@tauri-apps/plugin-opener": "^2",
+    "@tauri-apps/plugin-process": "^2.4.0",
+    "@tauri-apps/plugin-updater": "^2.14.1"
   },
   "devDependencies": {
     "@sveltejs/adapter-static": "^3.0.10",

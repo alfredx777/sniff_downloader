@@ -23,6 +23,17 @@
   import X from "@lucide/svelte/icons/x";
   import List from "@lucide/svelte/icons/list";
   import File from "@lucide/svelte/icons/file";
+  import { check, type Update } from "@tauri-apps/plugin-updater";
+  import { relaunch } from "@tauri-apps/plugin-process";
+  import { getCurrentWindow } from "@tauri-apps/api/window";
+  import {
+    isPermissionGranted,
+    onAction,
+    requestPermission,
+    sendNotification
+  } from "@tauri-apps/plugin-notification";
+
+  const UPDATE_NOTIFICATION_ID = 734201;
 
   type Item = {
     id: number;
@@ -59,6 +70,7 @@
   let statusFilter = $state<StatusFilter>("all");
   let selectedId = $state<number | null>(null);
   let confirmId = $state<number | null>(null);
+  let bulkClearing = $state(false);
   let busy = $state(false);
   let darkTheme = $state(true);
 
@@ -66,6 +78,13 @@
   let showSettings = $state(false);
   let cfg = $state<Settings | null>(null);
   let saved = $state(false);
+  let updateBusy = $state(false);
+  let updateAvailable = $state(false);
+  let updateVersion = $state("");
+  let updateMessage = $state("");
+  let showUpdatePrompt = $state(false);
+  let pendingUpdate = $state.raw<Update | null>(null);
+  let updateCheckInFlight: Promise<Update | null> | null = null;
 
   let items = $state<Record<number, Item>>({});
   const deleted = new Set<number>();
@@ -183,10 +202,24 @@
       }
     });
 
+    const unlistenUpdateNotification = onAction(async (event) => {
+      if (event.actionId !== "tap" || event.notification?.id !== UPDATE_NOTIFICATION_ID) return;
+      const appWindow = getCurrentWindow();
+      await appWindow.show();
+      await appWindow.setFocus();
+      if (!pendingUpdate) await checkForUpdates();
+      if (pendingUpdate) showUpdatePrompt = true;
+    });
+
+    void checkForUpdates(true);
+    const updateTimer = setInterval(() => void checkForUpdates(true), 24 * 60 * 60 * 1000);
+
     return () => {
       unlisten.then((fn) => fn());
       unlistenPairing.then((fn) => fn());
+      unlistenUpdateNotification.then((listener) => listener.unregister());
       clearInterval(pairingTimer);
+      clearInterval(updateTimer);
     };
   });
 
@@ -235,6 +268,70 @@
     }
   }
 
+  async function announceUpdateAvailable() {
+    const alreadyAnnounced = localStorage.getItem("veloce-update-notified-version") === updateVersion;
+    if (alreadyAnnounced) return;
+
+    localStorage.setItem("veloce-update-notified-version", updateVersion);
+    let notificationSent = false;
+    try {
+      let permissionGranted = await isPermissionGranted();
+      if (!permissionGranted) permissionGranted = (await requestPermission()) === "granted";
+      if (permissionGranted) {
+        sendNotification({
+          id: UPDATE_NOTIFICATION_ID,
+          title: "Veloce update available",
+          body: `Version ${updateVersion} is ready. Click to review the update.`
+        });
+        notificationSent = true;
+      }
+    } catch {
+      // The in-app update prompt remains available if system notifications are unavailable.
+    }
+
+    if (!notificationSent) showUpdatePrompt = true;
+  }
+
+  async function checkForUpdates(announce = false) {
+    updateBusy = true;
+    updateMessage = "Checking for updates…";
+    try {
+      const request = updateCheckInFlight ?? (updateCheckInFlight = check());
+      pendingUpdate = await request;
+      if (pendingUpdate) {
+        updateVersion = pendingUpdate.version;
+        updateAvailable = true;
+        updateMessage = `Version ${updateVersion} is ready to install.`;
+        if (announce) await announceUpdateAvailable();
+      } else {
+        updateAvailable = false;
+        updateMessage = "Veloce is up to date.";
+      }
+    } catch (e) {
+      updateMessage = `Update check failed: ${String(e)}`;
+    } finally {
+      updateCheckInFlight = null;
+      updateBusy = false;
+    }
+  }
+
+  function deferUpdate() {
+    showUpdatePrompt = false;
+  }
+
+  async function installUpdate() {
+    if (!pendingUpdate) return;
+    updateBusy = true;
+    updateMessage = `Downloading Veloce ${updateVersion}…`;
+    try {
+      await pendingUpdate.downloadAndInstall();
+      await relaunch();
+    } catch (e) {
+      updateMessage = `Update installation failed: ${String(e)}`;
+      updateBusy = false;
+    }
+  }
+
   async function decidePair(id: string, approve: boolean) {
     try {
       await invoke("decide_pairing_request", { id, approve });
@@ -254,12 +351,31 @@
     confirmId = null;
     await call("delete_download", { id, deleteFile });
   }
+
+  async function clearEntries(entries: Item[]) {
+    if (bulkClearing || entries.length === 0) return;
+    bulkClearing = true;
+    try {
+      await Promise.all(entries.map((item) => remove(item.id, false)));
+    } finally {
+      bulkClearing = false;
+    }
+  }
+
+  function clearCompleted() {
+    return clearEntries(all.filter((item) => item.status === "done"));
+  }
+
+  function clearAll() {
+    return clearEntries([...all]);
+  }
 </script>
 
 <svelte:window
   onkeydown={(event) => {
     if (event.key === "Escape") {
-      if (showPair) showPair = false;
+      if (showUpdatePrompt) deferUpdate();
+      else if (showPair) showPair = false;
       else if (showSettings) showSettings = false;
     }
   }}
@@ -304,6 +420,26 @@
       <button class="tool-btn" onclick={() => call("resume_all", {})}>
         <FastForward class="tool-icon icon-resume-all" size={16} strokeWidth={2.2} aria-hidden="true" />
         <span>Resume All</span>
+      </button>
+
+      <button
+        class="tool-btn"
+        onclick={clearCompleted}
+        disabled={bulkClearing || !all.some((item) => item.status === "done")}
+        title="Remove completed downloads from the list without deleting files"
+      >
+        <List class="tool-icon icon-clear" size={16} strokeWidth={2.2} aria-hidden="true" />
+        <span>Clear Completed</span>
+      </button>
+
+      <button
+        class="tool-btn"
+        onclick={clearAll}
+        disabled={bulkClearing || all.length === 0}
+        title="Remove all downloads from the list without deleting files"
+      >
+        <Trash2 class="tool-icon icon-clear" size={16} strokeWidth={2.2} aria-hidden="true" />
+        <span>Clear All</span>
       </button>
 
       <div class="divider"></div>
@@ -672,12 +808,61 @@
             <input type="checkbox" bind:checked={cfg.start_with_windows} />
             <span>Start Veloce with Windows (keep it in the system tray)</span>
           </label>
+
+          <div class="full-span">
+            <strong>Software updates</strong>
+            <div class="row2">
+              <button onclick={() => checkForUpdates()} disabled={updateBusy}>
+                {updateBusy ? "Checking…" : "Check for updates"}
+              </button>
+              {#if updateAvailable}
+                <button class="btn-primary" onclick={installUpdate} disabled={updateBusy}>
+                  Install {updateVersion}
+                </button>
+              {/if}
+            </div>
+            {#if updateMessage}
+              <p role="status">{updateMessage}</p>
+            {/if}
+          </div>
         </div>
 
         <div class="modal-footer">
           <button onclick={() => (showSettings = false)}>Close</button>
           <button class="btn-primary" onclick={saveSettings}>
             {saved ? "Saved ✓" : "Save Options"}
+          </button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  {#if showUpdatePrompt && pendingUpdate}
+    <div class="modal-layer">
+      <button
+        class="modal-backdrop"
+        type="button"
+        aria-label="Dismiss update prompt"
+        onclick={deferUpdate}
+      ></button>
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="update-title" tabindex="-1">
+        <div class="modal-header">
+          <h2 id="update-title">Veloce update available</h2>
+          <button class="btn-icon" onclick={deferUpdate}>✕</button>
+        </div>
+        <div class="modal-body">
+          <p>Version {updateVersion} is ready. Would you like to update now?</p>
+          {#if pendingUpdate.body}
+            <p class="muted">{pendingUpdate.body}</p>
+          {/if}
+          {#if updateMessage}
+            <p role="status">{updateMessage}</p>
+          {/if}
+        </div>
+        <div class="modal-footer">
+          <button onclick={deferUpdate} disabled={updateBusy}>Later</button>
+          <button class="btn-primary" onclick={installUpdate} disabled={updateBusy}>
+            {updateBusy ? "Installing…" : "Update now"}
           </button>
         </div>
       </div>
@@ -890,6 +1075,7 @@
   .icon-resume-all { color: var(--ok); }
   .icon-stop { color: var(--warn); }
   .icon-stop-all { color: var(--danger-muted); }
+  .icon-clear { color: var(--text-secondary); }
   .icon-options { color: var(--text-secondary); }
 
   .divider {

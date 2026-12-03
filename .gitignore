@@ -5,6 +5,9 @@ node_modules
 /package
 /src-tauri/target/
 /icon to use/
+*.key
+*.key.pub
+*.sig
 .env
 .env.*
 !.env.example
