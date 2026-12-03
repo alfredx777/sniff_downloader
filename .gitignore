@@ -3,6 +3,8 @@ node_modules
 /build
 /.svelte-kit
 /package
+/src-tauri/target/
+/icon to use/
 .env
 .env.*
 !.env.example
