@@ -27,6 +27,7 @@
   type Item = {
     id: number;
     name: string;
+    url: string;
     downloaded: number;
     total: number | null;
     speed: number;
@@ -64,6 +65,22 @@
     installOnRestart: boolean;
   };
 
+  type PlaylistEntry = {
+    id: string;
+    title: string;
+    url: string;
+    duration: number | null;
+    channel: string | null;
+    uploader: string | null;
+    available: boolean;
+  };
+
+  type PlaylistInfo = {
+    title: string;
+    entries: PlaylistEntry[];
+    truncated: boolean;
+  };
+
   let url = $state("");
   let error = $state("");
   let category = $state<Category>("all");
@@ -75,6 +92,17 @@
   let bulkClearing = $state(false);
   let busy = $state(false);
   let darkTheme = $state(true);
+
+  let showPlaylist = $state(false);
+  let playlistLoading = $state(false);
+  let playlistQueueing = $state(false);
+  let playlistTitle = $state("");
+  let playlistError = $state("");
+  let playlistTruncated = $state(false);
+  let playlistEntries = $state<PlaylistEntry[]>([]);
+  let selectedPlaylistIndexes = $state<number[]>([]);
+  let playlistSummary = $state("");
+  let playlistRequestId = 0;
 
   let scheduleAt = $state("");
   let showSettings = $state(false);
@@ -113,6 +141,9 @@
 
   const selectedItem = $derived(
     selectedId !== null ? items[selectedId] ?? null : null
+  );
+  const playlistSelectedCount = $derived(
+    selectedPlaylistIndexes.filter((index) => playlistEntries[index]?.available).length
   );
 
   const list = $derived(
@@ -292,20 +323,156 @@
 
   async function add() {
     const link = url.trim();
-    if (!link) return;
+    if (!link || showPlaylist) return;
     error = "";
-    let name = "download.bin";
+    let filename: string;
     try {
-      name = decodeURIComponent(new URL(link).pathname.split("/").pop() || "") || name;
+      const parsed = new URL(link);
+      if (isYouTubePlaylistUrl(parsed)) {
+        void openPlaylist(link);
+        return;
+      }
+      filename = filenameForUrl(link);
     } catch {
       error = "That doesn't look like a valid link";
       return;
     }
     busy = true;
-    if (await call("start_download", { url: link, filename: name })) {
+    if (await call("start_download", { url: link, filename })) {
       url = "";
     }
     busy = false;
+  }
+
+  function isYouTubePlaylistUrl(parsed: URL): boolean {
+    const hosts = ["youtube.com", "www.youtube.com", "music.youtube.com", "m.youtube.com"];
+    return hosts.includes(parsed.hostname.toLowerCase()) &&
+      parsed.pathname === "/playlist" && parsed.searchParams.has("list");
+  }
+
+  function filenameForUrl(link: string): string {
+    return decodeURIComponent(new URL(link).pathname.split("/").pop() || "") || "download.bin";
+  }
+
+  async function openPlaylist(link: string) {
+    const requestId = ++playlistRequestId;
+    playlistTitle = "Loading playlist…";
+    playlistError = "";
+    playlistTruncated = false;
+    playlistEntries = [];
+    selectedPlaylistIndexes = [];
+    playlistSummary = "";
+    playlistLoading = true;
+    busy = true;
+    showPlaylist = true;
+    try {
+      const result = await invoke<PlaylistInfo>("list_playlist", { url: link });
+      if (requestId !== playlistRequestId) return;
+      playlistTitle = result.title;
+      playlistEntries = result.entries;
+      playlistTruncated = result.truncated;
+      selectedPlaylistIndexes = result.entries
+        .map((entry, index) => (entry.available ? index : -1))
+        .filter((index) => index >= 0);
+    } catch (e) {
+      if (requestId !== playlistRequestId) return;
+      playlistTitle = "Playlist unavailable";
+      playlistError = String(e);
+    } finally {
+      if (requestId === playlistRequestId) {
+        playlistLoading = false;
+        busy = false;
+      }
+    }
+  }
+
+  function closePlaylist() {
+    if (playlistQueueing) return;
+    playlistRequestId += 1;
+    showPlaylist = false;
+    playlistLoading = false;
+    busy = false;
+    url = "";
+  }
+
+  function youtubeVideoId(link: string): string | null {
+    try {
+      const parsed = new URL(link);
+      const host = parsed.hostname.toLowerCase();
+      if (host === "youtu.be") return parsed.pathname.split("/").filter(Boolean)[0] ?? null;
+      if (["youtube.com", "www.youtube.com", "music.youtube.com", "m.youtube.com"].includes(host)) {
+        const watchId = parsed.searchParams.get("v");
+        if (watchId) return watchId;
+        const match = parsed.pathname.match(/^\/(?:shorts|embed|live)\/([^/?]+)/);
+        return match?.[1] ?? null;
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  async function queuePlaylist() {
+    if (playlistQueueing || playlistSelectedCount === 0) return;
+    playlistQueueing = true;
+    busy = true;
+    url = "";
+    const selected = playlistEntries
+      .map((entry, index) => ({ entry, index }))
+      .filter(({ entry, index }) => entry.available && selectedPlaylistIndexes.includes(index));
+    let queued = 0;
+    let failed = 0;
+    let skipped = 0;
+    const seenIds = new Set<string>();
+
+    for (const { entry } of selected) {
+      const id = entry.id || youtubeVideoId(entry.url) || "";
+      const alreadyQueued = Object.values(items).some((item) =>
+        item.url === entry.url || (!!id && youtubeVideoId(item.url) === id)
+      );
+      if (alreadyQueued || (id && seenIds.has(id))) {
+        skipped += 1;
+        continue;
+      }
+      if (id) seenIds.add(id);
+      try {
+        await invoke<number>("start_download", {
+          url: entry.url,
+          filename: filenameForUrl(entry.url)
+        });
+        queued += 1;
+      } catch {
+        failed += 1;
+      }
+    }
+
+    const summary = [`Queued ${queued} of ${selected.length}.`];
+    if (failed) summary.push(`${failed} failed.`);
+    if (skipped) summary.push(`${skipped} already in the list.`);
+    playlistSummary = summary.join(" ");
+    playlistQueueing = false;
+    busy = false;
+  }
+
+  function togglePlaylistSelection(index: number, checked: boolean) {
+    if (checked) {
+      if (!selectedPlaylistIndexes.includes(index)) {
+        selectedPlaylistIndexes = [...selectedPlaylistIndexes, index];
+      }
+    } else {
+      selectedPlaylistIndexes = selectedPlaylistIndexes.filter((selected) => selected !== index);
+    }
+  }
+
+  function formatPlaylistDuration(seconds: number | null): string {
+    if (seconds === null || !Number.isFinite(seconds) || seconds < 0) return "";
+    const whole = Math.floor(seconds);
+    const hours = Math.floor(whole / 3600);
+    const minutes = Math.floor((whole % 3600) / 60);
+    const remainder = whole % 60;
+    return hours > 0
+      ? `${hours}:${String(minutes).padStart(2, "0")}:${String(remainder).padStart(2, "0")}`
+      : `${minutes}:${String(remainder).padStart(2, "0")}`;
   }
 
   async function browse() {
@@ -547,6 +714,7 @@
     if (event.key === "Escape") {
       if (helpOpen) helpOpen = false;
       else if (menu) menu = null;
+      else if (showPlaylist) closePlaylist();
       else if (confirmId !== null) confirmId = null;
       else if (showUpdateStatus) showUpdateStatus = false;
       else if (showUpdatePrompt) deferUpdate();
@@ -1000,6 +1168,82 @@
           <button onclick={() => (confirmId = null)}>Cancel</button>
           <button onclick={() => remove(doomed.id, false)}>Remove from list</button>
           <button class="btn-danger" onclick={() => remove(doomed.id, true)}>Delete file too</button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  {#if showPlaylist}
+    <div class="modal-layer">
+      <button
+        class="modal-backdrop"
+        type="button"
+        aria-label="Close playlist dialog"
+        onclick={closePlaylist}
+      ></button>
+      <div class="modal playlist-modal" role="dialog" aria-modal="true" aria-labelledby="playlist-title" tabindex="-1">
+        <div class="modal-header">
+          <h2 id="playlist-title">{playlistLoading ? "Loading playlist…" : playlistTitle}</h2>
+          <button class="btn-icon" onclick={closePlaylist} disabled={playlistQueueing}>✕</button>
+        </div>
+        <div class="modal-body playlist-modal-body">
+          {#if playlistLoading}
+            <p class="muted">Loading playlist videos…</p>
+          {:else if playlistError}
+            <p class="error-banner" role="alert">{playlistError}</p>
+          {:else if playlistSummary}
+            <p role="status">{playlistSummary}</p>
+          {:else}
+            <div class="playlist-controls">
+              <div>
+                <button onclick={() => {
+                  selectedPlaylistIndexes = playlistEntries
+                    .map((entry, index) => (entry.available ? index : -1))
+                    .filter((index) => index >= 0);
+                }} disabled={playlistQueueing}>Select all</button>
+                <button onclick={() => (selectedPlaylistIndexes = [])} disabled={playlistQueueing}>Select none</button>
+              </div>
+              <span>{playlistSelectedCount} of {playlistEntries.filter((entry) => entry.available).length} selected</span>
+            </div>
+            {#if playlistTruncated}
+              <p class="muted">Only the first 500 videos are listed.</p>
+            {/if}
+            {#if playlistEntries.length === 0}
+              <p class="muted">No videos were found in this playlist.</p>
+            {/if}
+            <div class="playlist-list">
+              {#each playlistEntries as entry, index (index)}
+                <label class="playlist-row" class:unavailable={!entry.available} title={entry.title}>
+                  <input
+                    class="playlist-check"
+                    type="checkbox"
+                    checked={selectedPlaylistIndexes.includes(index)}
+                    disabled={!entry.available || playlistQueueing}
+                    onchange={(event) => togglePlaylistSelection(index, event.currentTarget.checked)}
+                  />
+                  <span class="playlist-index">{index + 1}.</span>
+                  <span class="playlist-entry-title">
+                    <span>{entry.title}</span>
+                    {#if !entry.available}<small>Unavailable</small>{/if}
+                  </span>
+                  <span class="playlist-duration">{formatPlaylistDuration(entry.duration)}</span>
+                </label>
+              {/each}
+            </div>
+          {/if}
+        </div>
+        <div class="modal-footer">
+          {#if playlistLoading || playlistError || playlistSummary}
+            <button onclick={closePlaylist} disabled={playlistQueueing}>
+              {playlistError || playlistSummary ? "Close" : "Cancel"}
+            </button>
+          {:else}
+            <button onclick={closePlaylist} disabled={playlistQueueing}>Cancel</button>
+            <button class="btn-primary" onclick={queuePlaylist}
+              disabled={playlistQueueing || playlistSelectedCount === 0}>
+              {playlistQueueing ? "Queuing…" : `Download ${playlistSelectedCount}`}
+            </button>
+          {/if}
         </div>
       </div>
     </div>
@@ -2016,6 +2260,96 @@
 
   .row2 input {
     flex: 1;
+  }
+
+  .playlist-modal {
+    max-width: 680px;
+  }
+
+  .playlist-modal-body {
+    gap: 10px;
+  }
+
+  .playlist-controls {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    color: var(--muted);
+    font-size: 12px;
+  }
+
+  .playlist-controls > div {
+    display: flex;
+    gap: 6px;
+  }
+
+  .playlist-list {
+    max-height: 48vh;
+    overflow-y: auto;
+    border: 1px solid var(--border);
+  }
+
+  .playlist-row {
+    display: grid;
+    grid-template-columns: 16px 30px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px;
+    min-height: 30px;
+    padding: 4px 8px;
+    color: var(--text);
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .playlist-row + .playlist-row {
+    border-top: 1px solid var(--border);
+  }
+
+  .playlist-row:hover:not(.unavailable) {
+    background: var(--panel-2);
+  }
+
+  .playlist-row.unavailable {
+    color: var(--muted);
+    cursor: default;
+  }
+
+  .playlist-check {
+    width: 14px;
+    height: 14px;
+    margin: 0;
+    padding: 0;
+  }
+
+  .playlist-index {
+    color: var(--muted);
+    text-align: right;
+  }
+
+  .playlist-entry-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .playlist-entry-title > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .playlist-entry-title small {
+    flex: 0 0 auto;
+    color: var(--muted);
+  }
+
+  .playlist-duration {
+    min-width: 54px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
   }
 
   .modal-body button {

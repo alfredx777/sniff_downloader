@@ -32,6 +32,7 @@ const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
 pub struct Progress {
     id: u32,
     name: String,
+    url: String,
     downloaded: u64,
     total: Option<u64>,
     speed: u64,
@@ -88,6 +89,7 @@ impl Job {
         Progress {
             id: self.id,
             name: self.name(),
+            url: self.url.clone(),
             downloaded: self.downloaded(),
             total: match &self.stream {
                 Some(s) => s.estimate(),

@@ -1,3 +1,4 @@
+use serde::Serialize;
 use serde_json::Value;
 use std::{
     path::{Path, PathBuf},
@@ -35,6 +36,24 @@ pub struct Info {
     pub ext: String,
     pub size: Option<u64>,
     pub live: bool,
+}
+
+#[derive(Serialize)]
+pub struct PlaylistInfo {
+    pub title: String,
+    pub entries: Vec<PlaylistEntry>,
+    pub truncated: bool,
+}
+
+#[derive(Serialize)]
+pub struct PlaylistEntry {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+    pub duration: Option<f64>,
+    pub channel: Option<String>,
+    pub uploader: Option<String>,
+    pub available: bool,
 }
 
 pub enum Event {
@@ -167,6 +186,149 @@ fn size_of(f: &Value) -> Option<u64> {
         f.get(*k)
             .and_then(|x| x.as_u64().or_else(|| x.as_f64().map(|y| y as u64)))
     })
+}
+
+/// Lists the first 500 entries of a YouTube playlist without downloading media.
+async fn list_playlist_info(url: &str) -> Result<PlaylistInfo, String> {
+    let parsed = reqwest::Url::parse(url)
+        .map_err(|_| "That doesn't look like a valid playlist link".to_string())?;
+    let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+    if !["youtube.com", "www.youtube.com", "music.youtube.com", "m.youtube.com"]
+        .contains(&host.as_str())
+        || parsed.path() != "/playlist"
+        || parsed.query_pairs().find(|(key, _)| key == "list").is_none()
+    {
+        return Err("That link is not a YouTube playlist".to_string());
+    }
+
+    // Fetch one extra item to tell the UI whether the list was truncated. This
+    // also bounds effectively endless YouTube Mix playlists.
+    let mut cmd = command();
+    cmd.args([
+        "--flat-playlist",
+        "--dump-single-json",
+        "--no-warnings",
+        "--skip-download",
+        "--ignore-errors",
+        "--playlist-end",
+        "501",
+        "--",
+    ])
+    .arg(url);
+
+    let out = tokio::time::timeout(Duration::from_secs(90), cmd.output())
+        .await
+        .map_err(|_| "yt-dlp took too long to list the playlist".to_string())?
+        .map_err(spawn_error)?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let message = explain(&stderr);
+        if message == "unknown error" {
+            return Err("could not read that playlist; it may be private or unavailable".to_string());
+        }
+        return Err(message);
+    }
+
+    let value: Value = serde_json::from_slice(&out.stdout)
+        .map_err(|_| "yt-dlp returned invalid playlist data".to_string())?;
+    let is_mix = parsed
+        .query_pairs()
+        .find(|(key, _)| key == "list")
+        .map_or(false, |(_, list_id)| list_id.starts_with("RD"));
+    parse_playlist(value, is_mix)
+}
+
+fn parse_playlist(value: Value, is_mix: bool) -> Result<PlaylistInfo, String> {
+    let raw_entries = value["entries"]
+        .as_array()
+        .ok_or_else(|| "yt-dlp returned invalid playlist data".to_string())?;
+    let truncated = raw_entries.len() > 500 || is_mix;
+    let entries = raw_entries
+        .iter()
+        .take(500)
+        .map(|entry| {
+            let id = entry["id"].as_str().unwrap_or_default().to_string();
+            let title = entry["title"]
+                .as_str()
+                .unwrap_or("Untitled video")
+                .trim()
+                .to_string();
+            let available = !id.is_empty()
+                && !["[Private video]", "[Deleted video]"]
+                    .iter()
+                    .any(|unavailable| title.eq_ignore_ascii_case(unavailable));
+            PlaylistEntry {
+                url: format!("https://www.youtube.com/watch?v={id}"),
+                id,
+                title,
+                duration: entry["duration"]
+                    .as_f64()
+                    .or_else(|| entry["duration"].as_u64().map(|n| n as f64)),
+                channel: entry["channel"].as_str().map(str::to_string),
+                uploader: entry["uploader"].as_str().map(str::to_string),
+                available,
+            }
+        })
+        .collect();
+
+    Ok(PlaylistInfo {
+        title: value["title"]
+            .as_str()
+            .unwrap_or("YouTube playlist")
+            .to_string(),
+        entries,
+        truncated,
+    })
+}
+
+#[tauri::command]
+pub async fn list_playlist(url: String) -> Result<PlaylistInfo, String> {
+    list_playlist_info(&url).await
+}
+
+#[cfg(test)]
+mod playlist_tests {
+    use super::*;
+
+    #[test]
+    fn unavailable_entries_and_truncation_are_handled() {
+        let mut entries = vec![
+            serde_json::json!({
+                "id": "available1",
+                "title": "Available",
+                "duration": 65,
+                "channel": "NASA"
+            }),
+            serde_json::json!({"id":"private1", "title":"[Private video]"}),
+            serde_json::json!({"id":"deleted1", "title":"[Deleted video]"}),
+            serde_json::json!({"title":"Missing id"}),
+        ];
+        entries.extend((0..497).map(|index| {
+            serde_json::json!({"id": format!("id{index}"), "title": "Extra"})
+        }));
+        let info = parse_playlist(
+            serde_json::json!({"title": "Test", "entries": entries}),
+            false,
+        )
+        .unwrap();
+        assert_eq!(info.entries.len(), 500);
+        assert!(info.truncated);
+        assert!(info.entries[0].available);
+        assert_eq!(info.entries[0].url, "https://www.youtube.com/watch?v=available1");
+        assert!(!info.entries[1].available);
+        assert!(!info.entries[2].available);
+        assert!(!info.entries[3].available);
+
+        let mix = parse_playlist(
+            serde_json::json!({
+                "title": "Mix",
+                "entries": [{"id": "mix1", "title": "First"}]
+            }),
+            true,
+        )
+        .unwrap();
+        assert!(mix.truncated);
+    }
 }
 
 /// Asks yt-dlp what this link is (title, size, container). Can take a few seconds.

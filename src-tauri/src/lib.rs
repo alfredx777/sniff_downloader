@@ -113,6 +113,7 @@ pub fn run() {
             settings::set_settings,
             settings::choose_folder,
             icons::get_file_icon,
+            ytdlp::list_playlist,
             updates::download_update,
             updates::get_pending_update_info,
             updates::defer_update_install,
