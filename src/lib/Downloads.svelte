@@ -78,6 +78,7 @@
 
   let scheduleAt = $state("");
   let showSettings = $state(false);
+  let showScheduler = $state(false);
   let cfg = $state<Settings | null>(null);
   let saved = $state(false);
   let updateBusy = $state(false);
@@ -85,6 +86,7 @@
   let updateVersion = $state("");
   let updateMessage = $state("");
   let showUpdatePrompt = $state(false);
+  let showUpdateStatus = $state(false);
   let updateDownloaded = $state(false);
   let updateDownloadProgress = $state<number | null>(null);
   let updateDownloadedBytes = $state(0);
@@ -393,6 +395,17 @@
     }
   }
 
+  async function checkForUpdatesFromMenu() {
+    helpOpen = false;
+    updateAvailable = false;
+    await checkForUpdates();
+    if (pendingUpdate && updateAvailable && !updateMessage.startsWith("Update check failed:")) {
+      showUpdatePrompt = true;
+    } else {
+      showUpdateStatus = true;
+    }
+  }
+
   function deferUpdate() {
     if (updateBusy) return;
     showUpdatePrompt = false;
@@ -535,7 +548,9 @@
       if (helpOpen) helpOpen = false;
       else if (menu) menu = null;
       else if (confirmId !== null) confirmId = null;
+      else if (showUpdateStatus) showUpdateStatus = false;
       else if (showUpdatePrompt) deferUpdate();
+      else if (showScheduler) showScheduler = false;
       else if (showPair) showPair = false;
       else if (showSettings) showSettings = false;
     }
@@ -658,16 +673,22 @@
             <div class="menu-sep"></div>
             <button role="menuitem" onclick={() => (helpOpen = false)}>Help contents</button>
             <button role="menuitem" onclick={() => (helpOpen = false)}>Tutorials</button>
-            <button role="menuitem" onclick={() => (helpOpen = false)}>Scheduler and queues</button>
+            <button
+              role="menuitem"
+              onclick={() => {
+                helpOpen = false;
+                showScheduler = true;
+              }}
+            >Scheduler and queues</button>
             <button role="menuitem" onclick={() => (helpOpen = false)}>Grabber Help</button>
             <button role="menuitem" onclick={() => (helpOpen = false)}>Tip of the Day...</button>
             <div class="menu-sep"></div>
-            <button role="menuitem" onclick={() => (helpOpen = false)}>IDM Home Page</button>
-            <button role="menuitem" onclick={() => (helpOpen = false)}>Contact IDM Support</button>
+            <button role="menuitem" onclick={() => (helpOpen = false)}>Veloce Home Page</button>
+            <button role="menuitem" onclick={() => (helpOpen = false)}>Contact Veloce Support</button>
             <div class="menu-sep"></div>
-            <button role="menuitem" onclick={() => (helpOpen = false)}>Check for updates...</button>
+            <button role="menuitem" onclick={checkForUpdatesFromMenu}>Check for updates...</button>
             <div class="menu-sep"></div>
-            <button role="menuitem" onclick={() => (helpOpen = false)}>About IDM</button>
+            <button role="menuitem" onclick={() => (helpOpen = false)}>About Veloce</button>
             <button role="menuitem" onclick={() => (helpOpen = false)}>Tell a friend</button>
           </div>
         {/if}
@@ -1036,42 +1057,10 @@
             </select>
           </label>
 
-          <label class="full-span">
-            Hold queued downloads until
-            <div class="row2">
-              <input type="datetime-local" bind:value={scheduleAt} />
-              <button onclick={() => (scheduleAt = "")}>Clear</button>
-            </div>
-          </label>
-
           <label class="check-setting full-span">
             <input type="checkbox" bind:checked={cfg.start_with_windows} />
             <span>Start Veloce in the background when you sign in to Windows</span>
           </label>
-
-          <div class="full-span">
-            <strong>Software updates</strong>
-            <div class="row2">
-              <button onclick={() => checkForUpdates()} disabled={updateBusy}>
-                {updateBusy ? "Checking…" : "Check for updates"}
-              </button>
-              {#if updateAvailable}
-                <button
-                  class="btn-primary"
-                  onclick={() => {
-                    if (updateDownloaded) showUpdatePrompt = true;
-                    else void downloadUpdate();
-                  }}
-                  disabled={updateBusy}
-                >
-                  {updateDownloaded ? `Install ${updateVersion}` : `Download ${updateVersion}`}
-                </button>
-              {/if}
-            </div>
-            {#if updateMessage}
-              <p role="status">{updateMessage}</p>
-            {/if}
-          </div>
         </div>
 
         <div class="modal-footer">
@@ -1079,6 +1068,59 @@
           <button class="btn-primary" onclick={saveSettings}>
             {saved ? "Saved ✓" : "Save Options"}
           </button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  {#if showScheduler && cfg}
+    <div class="modal-layer">
+      <button
+        class="modal-backdrop"
+        type="button"
+        aria-label="Close Scheduler and queues dialog"
+        onclick={() => (showScheduler = false)}
+      ></button>
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="scheduler-title" tabindex="-1">
+        <div class="modal-header">
+          <h2 id="scheduler-title">Scheduler and queues</h2>
+          <button class="btn-icon" onclick={() => (showScheduler = false)}>✕</button>
+        </div>
+        <div class="modal-body">
+          <label>
+            Hold queued downloads until
+            <div class="row2">
+              <input type="datetime-local" bind:value={scheduleAt} />
+              <button onclick={() => (scheduleAt = "")}>Clear</button>
+            </div>
+          </label>
+        </div>
+        <div class="modal-footer">
+          <button onclick={() => (showScheduler = false)}>Close</button>
+          <button class="btn-primary" onclick={saveSettings}>{saved ? "Saved ✓" : "Save"}</button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  {#if showUpdateStatus}
+    <div class="modal-layer">
+      <button
+        class="modal-backdrop"
+        type="button"
+        aria-label="Close update status dialog"
+        onclick={() => (showUpdateStatus = false)}
+      ></button>
+      <div class="modal update-status-modal" role="dialog" aria-modal="true" aria-labelledby="update-status-title" tabindex="-1">
+        <div class="modal-header">
+          <h2 id="update-status-title">Update status</h2>
+          <button class="btn-icon" onclick={() => (showUpdateStatus = false)}>✕</button>
+        </div>
+        <div class="modal-body">
+          <p role="status">{updateMessage}</p>
+        </div>
+        <div class="modal-footer">
+          <button class="btn-primary" onclick={() => (showUpdateStatus = false)}>Close</button>
         </div>
       </div>
     </div>
@@ -1905,6 +1947,10 @@
     border-radius: 12px;
     overflow: hidden;
     box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+  }
+
+  .update-status-modal {
+    max-width: 380px;
   }
 
   .modal-header {
