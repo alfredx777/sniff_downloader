@@ -1,6 +1,6 @@
 {
   "name": "veloce",
-  "version": "0.1.2",
+  "version": "0.1.4",
   "description": "A Windows desktop download manager with browser integration.",
   "type": "module",
   "scripts": {

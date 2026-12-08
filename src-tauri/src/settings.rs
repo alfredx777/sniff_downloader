@@ -16,6 +16,8 @@ static NEXT_SLOT: OnceLock<Mutex<Instant>> = OnceLock::new();
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// Bumped when startup defaults change so existing profiles can be migrated once.
+    pub startup_policy_version: u32,
     pub download_dir: Option<String>,
     pub max_active: u32,
     pub connections: u32,
@@ -29,12 +31,13 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            startup_policy_version: 1,
             download_dir: None,
             max_active: 3,
             connections: 8,
             speed_limit_kbps: 0,
             max_height: 1080,
-            start_with_windows: false,
+            start_with_windows: true,
             schedule_at: None,
         }
     }
@@ -47,10 +50,28 @@ pub struct SettingsState {
 
 impl SettingsState {
     pub fn load(path: &Path) -> Self {
-        let cfg: Settings = std::fs::read_to_string(path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
+        let saved = std::fs::read_to_string(path).ok();
+        let mut cfg: Settings = saved
+            .as_deref()
+            .and_then(|s| serde_json::from_str(s).ok())
             .unwrap_or_default();
+
+        // Earlier Veloce releases defaulted this off. Turn it on once for existing
+        // profiles, then preserve any choice the user makes in Settings afterward.
+        let startup_policy_version = saved
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+            .and_then(|value| value.get("startup_policy_version").and_then(|v| v.as_u64()))
+            .unwrap_or(0);
+        if startup_policy_version < 1 {
+            cfg.start_with_windows = true;
+            cfg.startup_policy_version = 1;
+            if let Ok(json) = serde_json::to_string_pretty(&cfg) {
+                if let Err(error) = std::fs::write(path, json) {
+                    eprintln!("could not save startup preference migration: {error}");
+                }
+            }
+        }
         SPEED_LIMIT.store(cfg.speed_limit_kbps.saturating_mul(1024), Ordering::Relaxed);
         Self {
             cfg: RwLock::new(cfg),
@@ -61,6 +82,12 @@ impl SettingsState {
     pub fn get(&self) -> Settings {
         self.cfg.read().unwrap().clone()
     }
+}
+
+/// Apply the saved login-start preference when the installed app launches.
+#[cfg(all(windows, not(debug_assertions)))]
+pub fn sync_startup_preference(enabled: bool) -> Result<(), String> {
+    set_startup(enabled)
 }
 
 /// The folder new downloads go to: the one from settings, else the system Downloads folder.

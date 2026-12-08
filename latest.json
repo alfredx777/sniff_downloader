@@ -1,11 +1,11 @@
 {
-    "version":  "0.1.2",
-    "notes":  "Added Clear Completed and Clear All controls to the download manager.",
-    "pub_date":  "2026-12-03T14:52:02Z",
+    "version":  "0.1.4",
+    "notes":  "Added update download progress and options to install now or after restarting Veloce.",
+    "pub_date":  "2026-12-08T08:15:20Z",
     "platforms":  {
                       "windows-x86_64":  {
-                                             "signature":  "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRY3BLdmxJbFIzd0luWHRHSTgwL0t3MWJCNHFmdzZhTnJTTHdNSU5oTS9BM1lpZ1l5bmhqc3dESjBEUytlbVNxZWRyNGU3WThOV0lYeDdrcFJMdEZmK0dlNWJwOUxMalFzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MzA5NTIyCWZpbGU6VmVsb2NlXzAuMS4yX3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjEuMgoxVmxINCszSSsrbnFBY0xSYmp4dVQ0K3pKN0R4YnMvTEc5UGJ0NXovMGhjS0w1V0FWWkVTWlY0Y1BXWEkxVS9NUGxoV21pRG8vRjBDVTViSUVtMXNCZz09Cg==",
-                                             "url":  "https://pub-4fd466338d354c53a34089ac3db614d8.r2.dev/Veloce_0.1.2_x64-setup.exe"
+                                             "signature":  "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRY3BLdmxJbFIzd0NodkhDN0F4Uk9BOFk5ODNDYnVFU0pIZitEZVY0K0k3Nkwvd2ZEV3laM0dwRGFXdFI2VkZVR3h0NmRBT1luWHpjUVNyUm93OVVYQVpybUJkdllJZEFRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NzE3Njg4CWZpbGU6VmVsb2NlXzAuMS40X3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjEuNApMODNxSnlvdmlKLzVJbzhwbUJTTm40K1UzOGpuUWVRWlM5S2ZkREpsaE9yV2lpLzFkcUlaNmUxZi9RejdnTTB1UW42TkN4YU9tZzJheDRhUmlOMDREQT09Cg==",
+                                             "url":  "https://pub-4fd466338d354c53a34089ac3db614d8.r2.dev/Veloce_0.1.4_x64-setup.exe"
                                          }
                   }
 }

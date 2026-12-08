@@ -1,14 +1,9 @@
 <script lang="ts">
-  import { invoke } from "@tauri-apps/api/core";
+  import { Channel, invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import { onMount } from "svelte";
   import Plus from "@lucide/svelte/icons/plus";
-  import Play from "@lucide/svelte/icons/play";
-  import Pause from "@lucide/svelte/icons/pause";
-  import Square from "@lucide/svelte/icons/square";
-  import FastForward from "@lucide/svelte/icons/fast-forward";
-  import Settings from "@lucide/svelte/icons/settings";
-  import Plug from "@lucide/svelte/icons/plug";
+  import CircleHelp from "@lucide/svelte/icons/circle-help";
   import Sun from "@lucide/svelte/icons/sun";
   import Moon from "@lucide/svelte/icons/moon";
   import Film from "@lucide/svelte/icons/film";
@@ -18,13 +13,7 @@
   import FileText from "@lucide/svelte/icons/file-text";
   import ImageIcon from "@lucide/svelte/icons/image";
   import FolderIcon from "@lucide/svelte/icons/folder";
-  import FolderOpen from "@lucide/svelte/icons/folder-open";
-  import Trash2 from "@lucide/svelte/icons/trash-2";
-  import X from "@lucide/svelte/icons/x";
-  import List from "@lucide/svelte/icons/list";
-  import File from "@lucide/svelte/icons/file";
   import { check, type Update } from "@tauri-apps/plugin-updater";
-  import { relaunch } from "@tauri-apps/plugin-process";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import {
     isPermissionGranted,
@@ -48,6 +37,7 @@
   type StatusFilter = "all" | "unfinished" | "completed";
 
   type Settings = {
+    startup_policy_version: number;
     download_dir: string | null;
     max_active: number;
     connections: number;
@@ -64,12 +54,24 @@
     expires_at: number;
   };
 
+  type UpdateDownloadEvent =
+    | { event: "Started"; data: { contentLength?: number } }
+    | { event: "Progress"; data: { chunkLength: number } }
+    | { event: "Finished" };
+
+  type PendingUpdateInfo = {
+    version: string;
+    installOnRestart: boolean;
+  };
+
   let url = $state("");
   let error = $state("");
   let category = $state<Category>("all");
   let statusFilter = $state<StatusFilter>("all");
   let selectedId = $state<number | null>(null);
   let confirmId = $state<number | null>(null);
+  let menu = $state<{ id: number; x: number; y: number } | null>(null);
+  let helpOpen = $state(false);
   let bulkClearing = $state(false);
   let busy = $state(false);
   let darkTheme = $state(true);
@@ -83,6 +85,13 @@
   let updateVersion = $state("");
   let updateMessage = $state("");
   let showUpdatePrompt = $state(false);
+  let updateDownloaded = $state(false);
+  let updateDownloadProgress = $state<number | null>(null);
+  let updateDownloadedBytes = $state(0);
+  let updateTotalBytes = $state<number | null>(null);
+  let updateDownloading = $state(false);
+  let updateInstalling = $state(false);
+  let installOnRestartScheduledHere = false;
   let pendingUpdate = $state.raw<Update | null>(null);
   let updateCheckInFlight: Promise<Update | null> | null = null;
 
@@ -118,6 +127,30 @@
   function extOf(name: string): string {
     return name.split(".").pop()?.toLowerCase() ?? "";
   }
+
+  let fileIcons = $state<Record<string, string>>({});
+  const iconRequested = new Set<string>();
+
+  function iconKey(name: string): string {
+    if (!name.includes(".")) return "";
+    const ext = extOf(name);
+    return /^[a-z0-9]{1,10}$/.test(ext) ? ext : "";
+  }
+
+  function loadIcon(name: string) {
+    const ext = iconKey(name);
+    if (!ext || iconRequested.has(ext)) return;
+    iconRequested.add(ext);
+    invoke<string | null>("get_file_icon", { ext })
+      .then((dataUrl) => {
+        if (dataUrl) fileIcons[ext] = dataUrl;
+      })
+      .catch(() => {});
+  }
+
+  $effect(() => {
+    for (const i of all) loadIcon(i.name);
+  });
 
   function getCategory(name: string): Exclude<Category, "all"> {
     const e = extOf(name);
@@ -297,18 +330,41 @@
     updateMessage = "Checking for updates…";
     try {
       const request = updateCheckInFlight ?? (updateCheckInFlight = check());
-      pendingUpdate = await request;
+      const nextUpdate = await request;
+      if (pendingUpdate && pendingUpdate !== nextUpdate) await pendingUpdate.close();
+      pendingUpdate = nextUpdate;
       if (pendingUpdate) {
         updateVersion = pendingUpdate.version;
         updateAvailable = true;
-        updateMessage = `Version ${updateVersion} is ready to install.`;
-        if (announce) await announceUpdateAvailable();
+        const staged = await invoke<PendingUpdateInfo | null>("get_pending_update_info");
+        if (staged && staged.version === updateVersion) {
+          updateDownloaded = true;
+          updateDownloadProgress = 100;
+          updateMessage = staged.installOnRestart
+            ? `Version ${updateVersion} is scheduled to install when Veloce starts again.`
+            : `Version ${updateVersion} is downloaded and ready to install.`;
+
+          if (staged.installOnRestart && !installOnRestartScheduledHere) {
+            updateBusy = true;
+            updateInstalling = true;
+            updateMessage = `Installing the update scheduled for this restart…`;
+            await invoke("install_pending_update");
+          } else if (!staged.installOnRestart) {
+            showUpdatePrompt = true;
+          }
+        } else {
+          updateDownloaded = false;
+          updateMessage = `Version ${updateVersion} is available to download.`;
+          if (announce) await announceUpdateAvailable();
+        }
       } else {
         updateAvailable = false;
+        updateDownloaded = false;
         updateMessage = "Veloce is up to date.";
       }
     } catch (e) {
       updateMessage = `Update check failed: ${String(e)}`;
+      updateInstalling = false;
     } finally {
       updateCheckInFlight = null;
       updateBusy = false;
@@ -316,20 +372,81 @@
   }
 
   function deferUpdate() {
+    if (updateBusy) return;
     showUpdatePrompt = false;
   }
 
-  async function installUpdate() {
-    if (!pendingUpdate) return;
+  async function downloadUpdate() {
+    if (!pendingUpdate || updateBusy || updateDownloaded) return;
     updateBusy = true;
+    updateDownloading = true;
+    updateDownloadProgress = null;
+    updateDownloadedBytes = 0;
+    updateTotalBytes = null;
     updateMessage = `Downloading Veloce ${updateVersion}…`;
+    showUpdatePrompt = true;
+
+    const channel = new Channel<UpdateDownloadEvent>();
+    channel.onmessage = (event) => {
+      if (event.event === "Started") {
+        updateTotalBytes = event.data.contentLength ?? null;
+        updateDownloadProgress = updateTotalBytes ? 0 : null;
+      } else if (event.event === "Progress") {
+        updateDownloadedBytes += event.data.chunkLength;
+        if (updateTotalBytes) {
+          updateDownloadProgress = Math.min(100, (updateDownloadedBytes / updateTotalBytes) * 100);
+        }
+      } else if (event.event === "Finished") {
+        updateDownloadProgress = 100;
+      }
+    };
+
     try {
-      await pendingUpdate.downloadAndInstall();
-      await relaunch();
+      const downloadedVersion = await invoke<string>("download_update", { onEvent: channel });
+      updateVersion = downloadedVersion;
+      updateDownloaded = true;
+      updateMessage = `Version ${updateVersion} is downloaded. Install it now or after restarting Veloce.`;
     } catch (e) {
-      updateMessage = `Update installation failed: ${String(e)}`;
+      updateMessage = `Update download failed: ${String(e)}`;
+      updateDownloadProgress = null;
+    } finally {
+      updateDownloading = false;
       updateBusy = false;
     }
+  }
+
+  async function installUpdate() {
+    if (!updateDownloaded || updateBusy) return;
+    updateBusy = true;
+    updateInstalling = true;
+    updateMessage = `Installing Veloce ${updateVersion}…`;
+    try {
+      await invoke("install_pending_update");
+    } catch (e) {
+      updateMessage = `Update installation failed: ${String(e)}`;
+      updateInstalling = false;
+      updateBusy = false;
+    }
+  }
+
+  async function installAfterRestart() {
+    if (!updateDownloaded || updateBusy) return;
+    updateBusy = true;
+    try {
+      await invoke("defer_update_install");
+      installOnRestartScheduledHere = true;
+      showUpdatePrompt = false;
+      updateMessage = `Version ${updateVersion} will install the next time you start Veloce.`;
+    } catch (e) {
+      updateMessage = `Couldn't schedule the update: ${String(e)}`;
+    } finally {
+      updateBusy = false;
+    }
+  }
+
+  function formatBytes(bytes: number): string {
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   }
 
   async function decidePair(id: string, approve: boolean) {
@@ -369,14 +486,42 @@
   function clearAll() {
     return clearEntries([...all]);
   }
+
+  function openMenu(e: MouseEvent, id: number) {
+    e.preventDefault();
+    selectedId = id;
+    menu = {
+      id,
+      x: Math.min(e.clientX, window.innerWidth - 194),
+      y: Math.min(e.clientY, window.innerHeight - 154)
+    };
+  }
+
+  function menuAction(cmd: string) {
+    const target = menu;
+    menu = null;
+    if (target) call(cmd, { id: target.id });
+  }
+
+  const menuItem = $derived(menu ? items[menu.id] ?? null : null);
+  const confirmItem = $derived(confirmId !== null ? items[confirmId] ?? null : null);
 </script>
 
 <svelte:window
   onkeydown={(event) => {
     if (event.key === "Escape") {
-      if (showUpdatePrompt) deferUpdate();
+      if (helpOpen) helpOpen = false;
+      else if (menu) menu = null;
+      else if (confirmId !== null) confirmId = null;
+      else if (showUpdatePrompt) deferUpdate();
       else if (showPair) showPair = false;
       else if (showSettings) showSettings = false;
+    }
+    const target = event.target as HTMLElement | null;
+    const typing =
+      target?.tagName === "INPUT" || target?.tagName === "SELECT" || target?.tagName === "TEXTAREA";
+    if (event.key === "Delete" && selectedItem && !typing && confirmId === null) {
+      confirmId = selectedItem.id;
     }
   }}
 />
@@ -399,7 +544,6 @@
         onclick={() => selectedItem && call("resume_download", { id: selectedItem.id })}
         disabled={!selectedItem || (selectedItem.status !== "paused" && !selectedItem.status.startsWith("error"))}
       >
-        <Play class="tool-icon icon-resume" size={16} strokeWidth={2.2} aria-hidden="true" />
         <span>Resume</span>
       </button>
 
@@ -408,18 +552,24 @@
         onclick={() => selectedItem && call("pause_download", { id: selectedItem.id })}
         disabled={!selectedItem || (selectedItem.status !== "downloading" && selectedItem.status !== "queued")}
       >
-        <Pause class="tool-icon icon-stop" size={16} strokeWidth={2.2} aria-hidden="true" />
         <span>Stop</span>
       </button>
 
       <button class="tool-btn" onclick={() => call("pause_all", {})}>
-        <Square class="tool-icon icon-stop-all" size={16} strokeWidth={2.2} aria-hidden="true" />
         <span>Stop All</span>
       </button>
 
       <button class="tool-btn" onclick={() => call("resume_all", {})}>
-        <FastForward class="tool-icon icon-resume-all" size={16} strokeWidth={2.2} aria-hidden="true" />
         <span>Resume All</span>
+      </button>
+
+      <button
+        class="tool-btn"
+        onclick={() => selectedItem && (confirmId = selectedItem.id)}
+        disabled={!selectedItem}
+        title="Delete the selected download"
+      >
+        <span>Delete</span>
       </button>
 
       <button
@@ -428,7 +578,6 @@
         disabled={bulkClearing || !all.some((item) => item.status === "done")}
         title="Remove completed downloads from the list without deleting files"
       >
-        <List class="tool-icon icon-clear" size={16} strokeWidth={2.2} aria-hidden="true" />
         <span>Clear Completed</span>
       </button>
 
@@ -438,24 +587,69 @@
         disabled={bulkClearing || all.length === 0}
         title="Remove all downloads from the list without deleting files"
       >
-        <Trash2 class="tool-icon icon-clear" size={16} strokeWidth={2.2} aria-hidden="true" />
         <span>Clear All</span>
       </button>
 
       <div class="divider"></div>
 
-      <button class="tool-btn" onclick={() => (showSettings = true)}>
-        <Settings class="tool-icon icon-options" size={16} strokeWidth={2.2} aria-hidden="true" />
-        <span>Options</span>
-      </button>
+      <div class="help-wrap">
+        <button
+          class="tool-btn"
+          onclick={() => (helpOpen = !helpOpen)}
+          aria-haspopup="menu"
+          aria-expanded={helpOpen}
+        >
+          <CircleHelp class="tool-icon icon-help" size={16} strokeWidth={2.2} aria-hidden="true" />
+          <span>Help</span>
+          {#if pairRequests.length > 0}
+            <span class="pill-count">{pairRequests.length}</span>
+          {/if}
+        </button>
 
-      <button class="tool-btn" onclick={() => (showPair = true)}>
-        <Plug class="tool-icon icon-extension" size={16} strokeWidth={2.2} aria-hidden="true" />
-        <span>Extension</span>
-        {#if pairRequests.length > 0}
-          <span class="pill-count">{pairRequests.length}</span>
+        {#if helpOpen}
+          <button
+            class="menu-backdrop"
+            type="button"
+            aria-label="Close menu"
+            onclick={() => (helpOpen = false)}
+          ></button>
+          <div class="help-menu" role="menu">
+            <button
+              role="menuitem"
+              onclick={() => {
+                helpOpen = false;
+                showSettings = true;
+              }}
+            >Options</button>
+            <button
+              role="menuitem"
+              onclick={() => {
+                helpOpen = false;
+                showPair = true;
+              }}
+            >
+              <span>Extension</span>
+              {#if pairRequests.length > 0}
+                <span class="pill-count">{pairRequests.length}</span>
+              {/if}
+            </button>
+            <div class="menu-sep"></div>
+            <button role="menuitem" onclick={() => (helpOpen = false)}>Help contents</button>
+            <button role="menuitem" onclick={() => (helpOpen = false)}>Tutorials</button>
+            <button role="menuitem" onclick={() => (helpOpen = false)}>Scheduler and queues</button>
+            <button role="menuitem" onclick={() => (helpOpen = false)}>Grabber Help</button>
+            <button role="menuitem" onclick={() => (helpOpen = false)}>Tip of the Day...</button>
+            <div class="menu-sep"></div>
+            <button role="menuitem" onclick={() => (helpOpen = false)}>IDM Home Page</button>
+            <button role="menuitem" onclick={() => (helpOpen = false)}>Contact IDM Support</button>
+            <div class="menu-sep"></div>
+            <button role="menuitem" onclick={() => (helpOpen = false)}>Check for updates...</button>
+            <div class="menu-sep"></div>
+            <button role="menuitem" onclick={() => (helpOpen = false)}>About IDM</button>
+            <button role="menuitem" onclick={() => (helpOpen = false)}>Tell a friend</button>
+          </div>
         {/if}
-      </button>
+      </div>
     </div>
 
     <div class="toolbar-right">
@@ -602,20 +796,28 @@
               <th class="col-status">Status</th>
               <th class="col-rate">Rate</th>
               <th class="col-eta">ETA</th>
-              <th class="col-actions">Actions</th>
             </tr>
           </thead>
           <tbody>
             {#each list as item (item.id)}
               {@const progressPct = pct(item)}
               {@const FileIcon = iconFor(item.name)}
+              {@const appIcon = fileIcons[iconKey(item.name)]}
               <tr
                 class:selected={selectedId === item.id}
                 onclick={() => (selectedId = item.id)}
+                ondblclick={() => item.status === "done" && call("open_download", { id: item.id })}
+                oncontextmenu={(e) => openMenu(e, item.id)}
               >
                 <td class="col-name">
                   <div class="file-cell">
-                    <span class="file-icon"><FileIcon size={20} /></span>
+                    <span class="file-icon">
+                      {#if appIcon}
+                        <img class="app-icon" src={appIcon} alt="" width="16" height="16" draggable="false" />
+                      {:else}
+                        <FileIcon size={16} />
+                      {/if}
+                    </span>
                     <div class="file-info">
                       <div class="file-title" title={item.name}>{item.name}</div>
                       {#if item.status !== "done"}
@@ -665,67 +867,10 @@
                       ? "Done"
                       : "—"}
                 </td>
-
-                <td class="col-actions" onclick={(e) => e.stopPropagation()}>
-                  {#if confirmId === item.id}
-                    <div class="confirm-group">
-                      <button
-                        class="btn-icon confirm-list"
-                        title="List"
-                        aria-label="Remove from list only"
-                        onclick={() => remove(item.id, false)}
-                      ><List size={16} /></button>
-                      <button
-                        class="btn-icon confirm-file"
-                        title="File"
-                        aria-label="Delete downloaded file"
-                        onclick={() => remove(item.id, true)}
-                      ><File size={16} /></button>
-                      <button
-                        class="btn-icon"
-                        title="Cancel"
-                        aria-label="Cancel delete"
-                        onclick={() => (confirmId = null)}
-                      ><X size={16} /></button>
-                    </div>
-                  {:else}
-                    <div class="action-group">
-                      {#if item.status === "downloading" || item.status === "queued"}
-                        <button class="btn-sm" onclick={() => call("pause_download", { id: item.id })}>
-                          Pause
-                        </button>
-                      {:else if item.status === "paused" || item.status.startsWith("error")}
-                        <button class="btn-sm" onclick={() => call("resume_download", { id: item.id })}>
-                          Resume
-                        </button>
-                      {:else if item.status === "done"}
-                        <button class="btn-sm primary" onclick={() => call("open_download", { id: item.id })}>
-                          Open
-                        </button>
-                      {/if}
-                      <button
-                        class="btn-icon"
-                        title="Show in folder"
-                        aria-label="Show in folder"
-                        onclick={() => call("reveal_download", { id: item.id })}
-                      >
-                        <FolderOpen size={16} />
-                      </button>
-                      <button
-                        class="btn-icon delete-action"
-                        title="Delete download"
-                        aria-label="Delete download"
-                        onclick={() => (confirmId = item.id)}
-                      >
-                        <Trash2 size={16} />
-                      </button>
-                    </div>
-                  {/if}
-                </td>
               </tr>
             {:else}
               <tr>
-                <td colspan="6" class="empty-cell">
+                <td colspan="5" class="empty-cell">
                   No downloads match the current view. Paste a URL above to begin.
                 </td>
               </tr>
@@ -743,6 +888,75 @@
       {/if}
     </main>
   </div>
+
+  <!-- Row context menu -->
+  {#if menu && menuItem}
+    <button
+      class="menu-backdrop"
+      type="button"
+      aria-label="Close menu"
+      onclick={() => (menu = null)}
+      oncontextmenu={(e) => {
+        e.preventDefault();
+        menu = null;
+      }}
+    ></button>
+    <div class="context-menu" role="menu" style="left: {menu.x}px; top: {menu.y}px">
+      <button
+        role="menuitem"
+        disabled={menuItem.status !== "done"}
+        onclick={() => menuAction("open_download")}
+      >Open</button>
+      <button role="menuitem" onclick={() => menuAction("reveal_download")}>Open folder</button>
+      <div class="menu-sep"></div>
+      <button
+        role="menuitem"
+        disabled={menuItem.status !== "paused" && !menuItem.status.startsWith("error")}
+        onclick={() => menuAction("resume_download")}
+      >Resume</button>
+      <button
+        role="menuitem"
+        disabled={menuItem.status !== "downloading" && menuItem.status !== "queued"}
+        onclick={() => menuAction("pause_download")}
+      >Stop</button>
+      <div class="menu-sep"></div>
+      <button
+        role="menuitem"
+        onclick={() => {
+          confirmId = menu?.id ?? null;
+          menu = null;
+        }}
+      >Delete</button>
+    </div>
+  {/if}
+
+  <!-- Delete confirmation -->
+  {#if confirmItem}
+    {@const doomed = confirmItem}
+    <div class="modal-layer">
+      <button
+        class="modal-backdrop"
+        type="button"
+        aria-label="Cancel delete"
+        onclick={() => (confirmId = null)}
+      ></button>
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="delete-title" tabindex="-1">
+        <div class="modal-header">
+          <h2 id="delete-title">Delete download</h2>
+          <button class="btn-icon" onclick={() => (confirmId = null)}>✕</button>
+        </div>
+        <div class="modal-body">
+          <p>Do you want to delete this download?</p>
+          <code>{doomed.name}</code>
+        </div>
+        <div class="modal-footer">
+          <button onclick={() => (confirmId = null)}>Cancel</button>
+          <button onclick={() => remove(doomed.id, false)}>Remove from list</button>
+          <button class="btn-danger" onclick={() => remove(doomed.id, true)}>Delete file too</button>
+        </div>
+      </div>
+    </div>
+  {/if}
 
   <!-- Settings Modal -->
   {#if showSettings && cfg}
@@ -806,7 +1020,7 @@
 
           <label class="check-setting full-span">
             <input type="checkbox" bind:checked={cfg.start_with_windows} />
-            <span>Start Veloce with Windows (keep it in the system tray)</span>
+            <span>Start Veloce in the background when you sign in to Windows</span>
           </label>
 
           <div class="full-span">
@@ -816,8 +1030,15 @@
                 {updateBusy ? "Checking…" : "Check for updates"}
               </button>
               {#if updateAvailable}
-                <button class="btn-primary" onclick={installUpdate} disabled={updateBusy}>
-                  Install {updateVersion}
+                <button
+                  class="btn-primary"
+                  onclick={() => {
+                    if (updateDownloaded) showUpdatePrompt = true;
+                    else void downloadUpdate();
+                  }}
+                  disabled={updateBusy}
+                >
+                  {updateDownloaded ? `Install ${updateVersion}` : `Download ${updateVersion}`}
                 </button>
               {/if}
             </div>
@@ -839,7 +1060,7 @@
 
   {#if showUpdatePrompt && pendingUpdate}
     <div class="modal-layer">
-      <button
+        <button
         class="modal-backdrop"
         type="button"
         aria-label="Dismiss update prompt"
@@ -847,11 +1068,42 @@
       ></button>
       <div class="modal" role="dialog" aria-modal="true" aria-labelledby="update-title" tabindex="-1">
         <div class="modal-header">
-          <h2 id="update-title">Veloce update available</h2>
-          <button class="btn-icon" onclick={deferUpdate}>✕</button>
+          <h2 id="update-title">
+            {#if updateDownloaded}Update ready{:else if updateDownloading}Downloading update{:else}Veloce update available{/if}
+          </h2>
+          <button class="btn-icon" onclick={deferUpdate} disabled={updateBusy}>✕</button>
         </div>
         <div class="modal-body">
-          <p>Version {updateVersion} is ready. Would you like to update now?</p>
+          {#if updateDownloading}
+            <p>Downloading Veloce {updateVersion}…</p>
+            <div
+              class="update-progress-track"
+              role="progressbar"
+              aria-label="Veloce update download progress"
+              aria-valuemin="0"
+              aria-valuemax="100"
+              aria-valuenow={updateDownloadProgress ?? undefined}
+              aria-valuetext={updateDownloadProgress === null ? "Downloading" : `${Math.round(updateDownloadProgress)}%`}
+            >
+              <div
+                class="update-progress-fill"
+                class:indeterminate={updateDownloadProgress === null}
+                style={`width: ${updateDownloadProgress ?? 35}%`}
+              ></div>
+            </div>
+            <p class="muted">
+              {#if updateTotalBytes}
+                {formatBytes(updateDownloadedBytes)} of {formatBytes(updateTotalBytes)}
+                ({Math.round(updateDownloadProgress ?? 0)}%)
+              {:else}
+                {formatBytes(updateDownloadedBytes)} downloaded
+              {/if}
+            </p>
+          {:else if updateDownloaded}
+            <p>Veloce {updateVersion} has downloaded. Install now, or choose to install it the next time Veloce starts.</p>
+          {:else}
+            <p>Version {updateVersion} is available. Download it now?</p>
+          {/if}
           {#if pendingUpdate.body}
             <p class="muted">{pendingUpdate.body}</p>
           {/if}
@@ -860,10 +1112,17 @@
           {/if}
         </div>
         <div class="modal-footer">
-          <button onclick={deferUpdate} disabled={updateBusy}>Later</button>
-          <button class="btn-primary" onclick={installUpdate} disabled={updateBusy}>
-            {updateBusy ? "Installing…" : "Update now"}
-          </button>
+          {#if updateDownloaded}
+            <button onclick={installAfterRestart} disabled={updateBusy || updateInstalling}>Install after restart</button>
+            <button class="btn-primary" onclick={installUpdate} disabled={updateBusy}>
+              {updateInstalling ? "Installing…" : "Install now"}
+            </button>
+          {:else}
+            <button onclick={deferUpdate} disabled={updateBusy}>Later</button>
+            <button class="btn-primary" onclick={downloadUpdate} disabled={updateBusy}>
+              {updateDownloading ? "Downloading…" : "Download update"}
+            </button>
+          {/if}
         </div>
       </div>
     </div>
@@ -915,25 +1174,31 @@
 </div>
 
 <style>
+  :global(html) {
+    height: 100%;
+  }
+
   :global(body) {
+    height: 100%;
     margin: 0;
     padding: 0;
     font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
-    overflow: hidden;
+    font-size: 12px;
+    overflow: auto;
   }
 
   .app-shell {
-    --bg-app: #141619;
-    --bg-titlebar: #101215;
-    --bg-surface: #191c20;
-    --bg-elevated: #20242a;
-    --bg-row-hover: #1e2228;
-    --bg-row-selected: #222730;
-    --border-subtle: #262a32;
-    --border-control: #303641;
-    --text-primary: #e2e8f0;
-    --text-secondary: #94a0b2;
-    --text-muted: #5f6978;
+    --bg-app: #333333;
+    --bg-titlebar: #2b2b2b;
+    --bg-surface: #3a3a3a;
+    --bg-elevated: #383838;
+    --bg-row-hover: #424242;
+    --bg-row-selected: #4a4a4a;
+    --border-subtle: #484848;
+    --border-control: #5a5a5a;
+    --text-primary: #f0f0f0;
+    --text-secondary: #d0d0d0;
+    --text-muted: #7a7a7a;
     --accent-primary: #4a80bc;
     --accent-primary-hover: #5a90cc;
     --accent-primary-tint: rgba(74, 128, 188, 0.14);
@@ -944,13 +1209,13 @@
     --status-paused-bg: rgba(207, 160, 68, 0.12);
     --status-active: #639ad4;
     --status-active-bg: rgba(99, 154, 212, 0.12);
-    --progress-track: #272c35;
-    --btn-row-bg: #222730;
-    --btn-row-text: #cbd5e1;
-    --btn-row-border: #323946;
-    --btn-row-hover-bg: #2a3342;
-    --btn-row-hover-text: #8ab4e8;
-    --btn-row-hover-border: #435570;
+    --progress-track: #2b2b2b;
+    --btn-row-bg: #444444;
+    --btn-row-text: #f0f0f0;
+    --btn-row-border: #5a5a5a;
+    --btn-row-hover-bg: #505050;
+    --btn-row-hover-text: #ffffff;
+    --btn-row-hover-border: #7a7a7a;
     --danger-muted: #646e7d;
     --danger-hover: #e06c6c;
     --danger-hover-bg: rgba(224, 108, 108, 0.12);
@@ -970,7 +1235,9 @@
 
     display: flex;
     flex-direction: column;
-    height: 100vh;
+    height: 100%;
+    min-width: 1080px;
+    min-height: 520px;
     background: var(--bg);
     color: var(--text);
   }
@@ -1031,14 +1298,14 @@
     padding: 8px 14px;
     background: var(--bg-titlebar);
     border-bottom: 1px solid var(--border);
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
   }
 
   .tool-actions {
     display: flex;
     align-items: center;
     gap: 4px;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
   }
 
   .tool-btn {
@@ -1052,6 +1319,8 @@
     color: var(--text);
     font-size: 0.8rem;
     font-weight: 500;
+    white-space: nowrap;
+    flex: none;
     cursor: pointer;
   }
 
@@ -1070,13 +1339,7 @@
   }
 
   .icon-add,
-  .icon-extension { color: var(--accent); }
-  .icon-resume,
-  .icon-resume-all { color: var(--ok); }
-  .icon-stop { color: var(--warn); }
-  .icon-stop-all { color: var(--danger-muted); }
-  .icon-clear { color: var(--text-secondary); }
-  .icon-options { color: var(--text-secondary); }
+  .icon-help { color: var(--accent); }
 
   .divider {
     width: 1px;
@@ -1097,6 +1360,7 @@
   .toolbar-right {
     display: flex;
     align-items: center;
+    flex: none;
     gap: 10px;
   }
 
@@ -1291,12 +1555,11 @@
     font-size: 0.8rem;
   }
 
-  th:nth-child(1), td:nth-child(1) { width: 70%; }
-  th:nth-child(2), td:nth-child(2) { width: 14%; }
-  th:nth-child(3), td:nth-child(3) { width: 12%; }
-  th:nth-child(4), td:nth-child(4) { width: 8%; }
-  th:nth-child(5), td:nth-child(5) { width: 8%; }
-  th:nth-child(6), td:nth-child(6) { width: 15%; }
+  th:nth-child(1), td:nth-child(1) { width: 54%; }
+  th:nth-child(2), td:nth-child(2) { width: 16%; }
+  th:nth-child(3), td:nth-child(3) { width: 10%; }
+  th:nth-child(4), td:nth-child(4) { width: 10%; }
+  th:nth-child(5), td:nth-child(5) { width: 10%; }
 
   thead th {
     position: sticky;
@@ -1353,11 +1616,6 @@
     padding-left: 4px;
   }
 
-  td.col-actions {
-    padding-right: 4px;
-    padding-left: 4px;
-  }
-
   .mono {
     font-variant-numeric: tabular-nums;
     color: var(--text-secondary);
@@ -1383,8 +1641,15 @@
     flex: 1;
   }
 
+  .app-icon {
+    display: block;
+    width: 16px;
+    height: 16px;
+  }
+
   .file-title {
-    font-weight: 600;
+    font-weight: 400;
+    font-size: 12px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1417,6 +1682,36 @@
 
   .progress-fill.error {
     background: var(--err);
+  }
+
+  .update-progress-track {
+    width: 100%;
+    height: 9px;
+    overflow: hidden;
+    background: var(--progress-track);
+    border: 1px solid var(--border-control);
+  }
+
+  .update-progress-fill {
+    height: 100%;
+    background: var(--accent);
+    transition: width 0.18s ease;
+  }
+
+  .update-progress-fill.indeterminate {
+    animation: update-progress-pulse 1.1s ease-in-out infinite alternate;
+  }
+
+  @keyframes update-progress-pulse {
+    from { opacity: 0.45; }
+    to { opacity: 1; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .update-progress-fill {
+      transition: none;
+      animation: none;
+    }
   }
 
   .pct-text {
@@ -1467,16 +1762,6 @@
     background: var(--danger-hover-bg);
     color: var(--danger-hover);
     border-color: transparent;
-  }
-
-  .action-group,
-  .confirm-group {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    justify-content: flex-start;
-    margin-left: -5px;
-    white-space: nowrap;
   }
 
   .empty-cell {
@@ -1535,28 +1820,6 @@
     cursor: not-allowed;
   }
 
-  .btn-sm {
-    padding: 4px 4px;
-    border-radius: 6px;
-    border: 1px solid var(--btn-row-border);
-    background: var(--btn-row-bg);
-    color: var(--btn-row-text);
-    font-size: 0.66rem;
-    cursor: pointer;
-  }
-
-  .btn-sm:hover {
-    border-color: var(--btn-row-hover-border);
-    background: var(--btn-row-hover-bg);
-    color: var(--btn-row-hover-text);
-  }
-
-  .btn-sm.primary {
-    background: var(--btn-row-bg);
-    border-color: var(--btn-row-border);
-    color: var(--btn-row-text);
-  }
-
   .btn-icon {
     display: inline-flex;
     align-items: center;
@@ -1572,17 +1835,6 @@
   .btn-icon:hover {
     background: var(--panel);
     border-color: var(--border);
-  }
-
-  .btn-icon.delete-action,
-  .btn-icon.confirm-file { color: var(--danger-muted); }
-  .btn-icon.confirm-list { color: var(--accent); }
-
-  .btn-icon.delete-action:hover,
-  .btn-icon.confirm-file:hover {
-    background: var(--danger-hover-bg);
-    border-color: transparent;
-    color: var(--danger-hover);
   }
 
   /* Modals */
@@ -1747,5 +1999,119 @@
     margin: 0;
     font-size: 0.82rem;
     color: var(--ok);
+  }
+
+  /* Context menu */
+  .menu-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: default;
+  }
+
+  .context-menu {
+    position: fixed;
+    z-index: 61;
+    min-width: 180px;
+    padding: 2px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-control);
+    box-shadow: 2px 3px 8px rgba(0, 0, 0, 0.5);
+  }
+
+  .context-menu button {
+    display: block;
+    width: 100%;
+    padding: 4px 24px;
+    border: 0;
+    background: transparent;
+    color: var(--text);
+    font-size: 12px;
+    text-align: left;
+    cursor: default;
+  }
+
+  .context-menu button:hover:not(:disabled) {
+    background: var(--accent);
+    color: #ffffff;
+  }
+
+  .context-menu button:disabled {
+    color: var(--muted);
+  }
+
+  .menu-sep {
+    height: 1px;
+    margin: 3px 2px;
+    background: var(--border);
+  }
+
+  .modal-footer button.btn-danger {
+    background: var(--danger-hover);
+    border-color: var(--danger-hover);
+    color: #ffffff;
+  }
+
+  /* Help dropdown */
+  .help-wrap {
+    position: relative;
+  }
+
+  .help-menu {
+    position: absolute;
+    top: calc(100% + 2px);
+    left: 0;
+    z-index: 61;
+    min-width: 230px;
+    padding: 2px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-control);
+    box-shadow: 2px 3px 8px rgba(0, 0, 0, 0.5);
+  }
+
+  .help-menu button {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    width: 100%;
+    padding: 6px 24px;
+    border: 0;
+    background: transparent;
+    color: var(--text);
+    font-size: 12px;
+    text-align: left;
+    cursor: default;
+  }
+
+  .help-menu button:hover {
+    background: var(--accent);
+    color: #ffffff;
+  }
+
+  /* IDM look: square corners everywhere */
+  .tool-btn,
+  .live-telemetry,
+  .theme-toggle,
+  .url-prefix,
+  .url-bar input,
+  .side-item,
+  .btn-primary,
+  .btn-icon,
+  .pill-count,
+  .badge,
+  .progress-track,
+  .progress-fill,
+  .modal,
+  .modal-body input,
+  .modal-body select,
+  .modal-body button,
+  .modal-footer button,
+  .pair-card,
+  code {
+    border-radius: 0;
   }
 </style>

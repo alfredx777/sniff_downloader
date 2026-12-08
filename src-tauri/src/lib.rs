@@ -2,8 +2,10 @@ mod db;
 mod engine;
 mod dash;
 mod hls;
+mod icons;
 mod server;
 mod settings;
+mod updates;
 mod ytdlp;
 
 use tauri::{
@@ -24,7 +26,14 @@ pub fn run() {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
             app.manage(db::Db::open(&dir.join("downloads.db"))?);
-            app.manage(settings::SettingsState::load(&dir.join("settings.json")));
+            let settings_state = settings::SettingsState::load(&dir.join("settings.json"));
+            #[cfg(all(windows, not(debug_assertions)))]
+            let start_with_windows = settings_state.get().start_with_windows;
+            app.manage(settings_state);
+            #[cfg(all(windows, not(debug_assertions)))]
+            if let Err(error) = settings::sync_startup_preference(start_with_windows) {
+                eprintln!("could not configure Veloce startup: {error}");
+            }
 
             let open = MenuItem::with_id(app, "open", "Open Veloce", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Exit", true, None::<&str>)?;
@@ -102,7 +111,12 @@ pub fn run() {
             server::decide_pairing_request,
             settings::get_settings,
             settings::set_settings,
-            settings::choose_folder
+            settings::choose_folder,
+            icons::get_file_icon,
+            updates::download_update,
+            updates::get_pending_update_info,
+            updates::defer_update_install,
+            updates::install_pending_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
