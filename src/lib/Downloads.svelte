@@ -129,7 +129,9 @@
   }
 
   let fileIcons = $state<Record<string, string>>({});
+  let iconFailed = $state<Record<string, boolean>>({});
   const iconRequested = new Set<string>();
+  const iconAttempts = new Map<string, number>();
 
   function iconKey(name: string): string {
     if (!name.includes(".")) return "";
@@ -139,13 +141,33 @@
 
   function loadIcon(name: string) {
     const ext = iconKey(name);
+    requestIcon(ext);
+  }
+
+  function requestIcon(ext: string) {
     if (!ext || iconRequested.has(ext)) return;
     iconRequested.add(ext);
     invoke<string | null>("get_file_icon", { ext })
       .then((dataUrl) => {
-        if (dataUrl) fileIcons[ext] = dataUrl;
+        if (dataUrl) {
+          fileIcons[ext] = dataUrl;
+          delete iconFailed[ext];
+          iconAttempts.delete(ext);
+        } else {
+          throw new Error(`get_file_icon returned null for .${ext}`);
+        }
       })
-      .catch(() => {});
+      .catch((error) => {
+        if (import.meta.env.DEV) console.warn(`Could not load .${ext} icon`, error);
+        const attempts = iconAttempts.get(ext) ?? 0;
+        if (attempts < 2) {
+          iconAttempts.set(ext, attempts + 1);
+          window.setTimeout(() => requestIcon(ext), 500 * (attempts + 1));
+        } else {
+          iconFailed[ext] = true;
+        }
+      })
+      .finally(() => iconRequested.delete(ext));
   }
 
   $effect(() => {
@@ -802,7 +824,9 @@
             {#each list as item (item.id)}
               {@const progressPct = pct(item)}
               {@const FileIcon = iconFor(item.name)}
-              {@const appIcon = fileIcons[iconKey(item.name)]}
+              {@const ext = iconKey(item.name)}
+              {@const appIcon = fileIcons[ext]}
+              {@const showFallback = !ext || iconFailed[ext]}
               <tr
                 class:selected={selectedId === item.id}
                 onclick={() => (selectedId = item.id)}
@@ -814,8 +838,10 @@
                     <span class="file-icon">
                       {#if appIcon}
                         <img class="app-icon" src={appIcon} alt="" width="16" height="16" draggable="false" />
-                      {:else}
+                      {:else if showFallback}
                         <FileIcon size={16} />
+                      {:else}
+                        <span class="icon-loading" aria-hidden="true"></span>
                       {/if}
                     </span>
                     <div class="file-info">
@@ -1643,6 +1669,11 @@
 
   .app-icon {
     display: block;
+    width: 16px;
+    height: 16px;
+  }
+
+  .icon-loading {
     width: 16px;
     height: 16px;
   }
