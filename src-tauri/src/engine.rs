@@ -33,6 +33,7 @@ pub struct Progress {
     id: u32,
     name: String,
     url: String,
+    file_exists: bool,
     downloaded: u64,
     total: Option<u64>,
     speed: u64,
@@ -90,6 +91,7 @@ impl Job {
             id: self.id,
             name: self.name(),
             url: self.url.clone(),
+            file_exists: self.path.exists(),
             downloaded: self.downloaded(),
             total: match &self.stream {
                 Some(s) => s.estimate(),
@@ -446,6 +448,26 @@ pub async fn start_download(
     add_download(&app, url, filename, HashMap::new(), None).await
 }
 
+#[tauri::command]
+pub async fn start_playlist_download(
+    app: AppHandle,
+    url: String,
+    filename: String,
+    directory: Option<String>,
+) -> Result<u32, String> {
+    add_download_with_options(
+        &app,
+        url,
+        filename,
+        HashMap::new(),
+        None,
+        directory,
+        true,
+        None,
+    )
+    .await
+}
+
 // ---------- HLS streams ----------
 
 const STREAM_WORKERS: usize = 8;
@@ -490,7 +512,7 @@ async fn add_stream(
     let initial_status = if start_now { "queued" } else { "paused" };
     db.save_progress(id, initial_status, &[]).ok();
 
-    let st = Arc::new(StreamState::new(dir.join(format!(".myidm-{id}"))));
+    let st = Arc::new(StreamState::new(dir.join(format!(".veloce-temp-{id}"))));
     st.total
         .store(plan.items().len() as u64, Ordering::Relaxed);
     *st.plan.lock().unwrap() = Some(plan);
@@ -694,7 +716,7 @@ async fn add_extract(
     let initial_status = if start_now { "queued" } else { "paused" };
     db.save_progress(id, initial_status, &[]).ok();
 
-    let mut s = StreamState::new(dir.join(format!(".myidm-{id}")));
+    let mut s = StreamState::new(dir.join(format!(".veloce-temp-{id}")));
     s.extract = true;
     s.fixed_total
         .store(info.size.unwrap_or(0), Ordering::Relaxed);
@@ -1090,8 +1112,13 @@ pub fn restore_downloads(app: &AppHandle) {
                 .parent()
                 .map(|p| p.to_path_buf())
                 .unwrap_or_default();
+            let temp_dir = dir.join(format!(".veloce-temp-{}", row.id));
+            let legacy_temp_dir = dir.join(format!(".myidm-{}", row.id));
+            if !temp_dir.exists() && legacy_temp_dir.exists() {
+                let _ = std::fs::rename(&legacy_temp_dir, &temp_dir);
+            }
             let mut s = StreamState::restore(
-                dir.join(format!(".myidm-{}", row.id)),
+                temp_dir,
                 Path::new(&row.path),
                 status == "done",
             );

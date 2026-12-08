@@ -28,6 +28,7 @@
     id: number;
     name: string;
     url: string;
+    file_exists: boolean;
     downloaded: number;
     total: number | null;
     speed: number;
@@ -96,11 +97,16 @@
   let showPlaylist = $state(false);
   let playlistLoading = $state(false);
   let playlistQueueing = $state(false);
+  let playlistQueueProcessed = $state(0);
+  let playlistQueueTotal = $state(0);
+  let playlistQueueAdded = $state(0);
   let playlistTitle = $state("");
   let playlistError = $state("");
   let playlistTruncated = $state(false);
   let playlistEntries = $state<PlaylistEntry[]>([]);
   let selectedPlaylistIndexes = $state<number[]>([]);
+  let playlistDirectory = $state("");
+  let playlistFolderError = $state("");
   let playlistSummary = $state("");
   let playlistRequestId = 0;
 
@@ -329,6 +335,10 @@
     try {
       const parsed = new URL(link);
       if (isYouTubePlaylistUrl(parsed)) {
+        if (playlistQueueing) {
+          error = "A playlist is already being queued.";
+          return;
+        }
         void openPlaylist(link);
         return;
       }
@@ -354,6 +364,28 @@
     return decodeURIComponent(new URL(link).pathname.split("/").pop() || "") || "download.bin";
   }
 
+  function playlistFilename(entry: PlaylistEntry, index: number, numberWidth: number): string {
+    const clean = (value: string, maxLength: number) => {
+      let name = value
+        .replace(/[\\/:*?"<>|]/g, " ")
+        .replace(/[\u0000-\u001f\u007f-\u009f]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .replace(/[. ]+$/g, "");
+      name = Array.from(name).slice(0, maxLength).join("").replace(/[. ]+$/g, "").trim();
+      return name;
+    };
+
+    const prefix = `${String(index + 1).padStart(numberWidth, "0")} - `;
+    const maxTitleLength = Math.max(1, 150 - Array.from(prefix).length);
+    let stem = clean(entry.title, maxTitleLength) || clean(entry.id, maxTitleLength) || "video";
+    if (/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(stem)) {
+      stem = clean(`_${stem}`, maxTitleLength) || clean(entry.id, maxTitleLength) || "video";
+    }
+    // The engine takes Path::file_stem() and appends the extension yt-dlp probes.
+    return `${prefix}${stem}.playlist`;
+  }
+
   async function openPlaylist(link: string) {
     const requestId = ++playlistRequestId;
     playlistTitle = "Loading playlist…";
@@ -361,6 +393,8 @@
     playlistTruncated = false;
     playlistEntries = [];
     selectedPlaylistIndexes = [];
+    playlistDirectory = "";
+    playlistFolderError = "";
     playlistSummary = "";
     playlistLoading = true;
     busy = true;
@@ -387,7 +421,11 @@
   }
 
   function closePlaylist() {
-    if (playlistQueueing) return;
+    if (playlistQueueing) {
+      showPlaylist = false;
+      busy = false;
+      return;
+    }
     playlistRequestId += 1;
     showPlaylist = false;
     playlistLoading = false;
@@ -415,7 +453,6 @@
   async function queuePlaylist() {
     if (playlistQueueing || playlistSelectedCount === 0) return;
     playlistQueueing = true;
-    busy = true;
     url = "";
     const selected = playlistEntries
       .map((entry, index) => ({ entry, index }))
@@ -424,25 +461,42 @@
     let failed = 0;
     let skipped = 0;
     const seenIds = new Set<string>();
+    const numberWidth = Math.max(2, String(playlistEntries.length).length);
+    playlistQueueProcessed = 0;
+    playlistQueueTotal = selected.length;
+    playlistQueueAdded = 0;
+    let duplicateItems = Object.values(items);
+    try {
+      duplicateItems = await invoke<Item[]>("list_downloads");
+    } catch {
+      // Keep the current UI list as a fallback if the refresh fails.
+    }
 
-    for (const { entry } of selected) {
+    for (const { entry, index } of selected) {
       const id = entry.id || youtubeVideoId(entry.url) || "";
-      const alreadyQueued = Object.values(items).some((item) =>
-        item.url === entry.url || (!!id && youtubeVideoId(item.url) === id)
-      );
+      const alreadyQueued = duplicateItems.some((item) => {
+        const active = ["queued", "downloading", "processing", "paused"].includes(item.status);
+        return (active || item.file_exists) &&
+          (item.url === entry.url || (!!id && youtubeVideoId(item.url) === id));
+      });
       if (alreadyQueued || (id && seenIds.has(id))) {
         skipped += 1;
+        playlistQueueProcessed += 1;
         continue;
       }
       if (id) seenIds.add(id);
       try {
-        await invoke<number>("start_download", {
+        await invoke<number>("start_playlist_download", {
           url: entry.url,
-          filename: filenameForUrl(entry.url)
+          filename: playlistFilename(entry, index, numberWidth),
+          directory: playlistDirectory.trim() || null
         });
         queued += 1;
+        playlistQueueAdded = queued;
       } catch {
         failed += 1;
+      } finally {
+        playlistQueueProcessed += 1;
       }
     }
 
@@ -451,7 +505,6 @@
     if (skipped) summary.push(`${skipped} already in the list.`);
     playlistSummary = summary.join(" ");
     playlistQueueing = false;
-    busy = false;
   }
 
   function togglePlaylistSelection(index: number, checked: boolean) {
@@ -461,6 +514,16 @@
       }
     } else {
       selectedPlaylistIndexes = selectedPlaylistIndexes.filter((selected) => selected !== index);
+    }
+  }
+
+  async function browsePlaylistFolder() {
+    playlistFolderError = "";
+    try {
+      const directory = await invoke<string | null>("choose_folder");
+      if (directory) playlistDirectory = directory;
+    } catch (e) {
+      playlistFolderError = `Could not choose that folder: ${String(e)}`;
     }
   }
 
@@ -904,6 +967,26 @@
   {#if error}
     <div class="error-banner">{error}</div>
   {/if}
+  {#if playlistQueueing && !showPlaylist}
+    <div class="playlist-queue-banner" role="status">
+      <span>Queuing playlist… ({Math.min(playlistQueueProcessed + 1, playlistQueueTotal)}/{playlistQueueTotal}) · {playlistQueueAdded} added</span>
+      <div
+        class="playlist-queue-track"
+        role="progressbar"
+        aria-label="Playlist queue progress"
+        aria-valuemin="0"
+        aria-valuemax={playlistQueueTotal}
+        aria-valuenow={playlistQueueProcessed}
+      >
+        <span style={`width: ${playlistQueueTotal ? (playlistQueueProcessed / playlistQueueTotal) * 100 : 0}%`}></span>
+      </div>
+    </div>
+  {:else if !showPlaylist && playlistSummary}
+    <div class="playlist-queue-banner" role="status">
+      <span>{playlistSummary}</span>
+      <button class="queue-dismiss" onclick={() => (playlistSummary = "")}>Dismiss</button>
+    </div>
+  {/if}
 
   <!-- Two-Pane Split Workspace -->
   <div class="workspace">
@@ -1184,7 +1267,7 @@
       <div class="modal playlist-modal" role="dialog" aria-modal="true" aria-labelledby="playlist-title" tabindex="-1">
         <div class="modal-header">
           <h2 id="playlist-title">{playlistLoading ? "Loading playlist…" : playlistTitle}</h2>
-          <button class="btn-icon" onclick={closePlaylist} disabled={playlistQueueing}>✕</button>
+          <button class="btn-icon" onclick={closePlaylist}>✕</button>
         </div>
         <div class="modal-body playlist-modal-body">
           {#if playlistLoading}
@@ -1205,6 +1288,40 @@
               </div>
               <span>{playlistSelectedCount} of {playlistEntries.filter((entry) => entry.available).length} selected</span>
             </div>
+            {#if playlistQueueing}
+              <div class="playlist-queue-progress" role="status">
+                <span>Queuing… ({Math.min(playlistQueueProcessed + 1, playlistQueueTotal)}/{playlistQueueTotal}) · {playlistQueueAdded} added</span>
+                <div
+                  class="playlist-queue-track"
+                  role="progressbar"
+                  aria-label="Playlist queue progress"
+                  aria-valuemin="0"
+                  aria-valuemax={playlistQueueTotal}
+                  aria-valuenow={playlistQueueProcessed}
+                >
+                  <span style={`width: ${playlistQueueTotal ? (playlistQueueProcessed / playlistQueueTotal) * 100 : 0}%`}></span>
+                </div>
+              </div>
+            {/if}
+            <label class="playlist-destination">
+              Download folder (leave blank for the default)
+              <div class="row2">
+                <input
+                  bind:value={playlistDirectory}
+                  placeholder="Default Veloce downloads folder"
+                  aria-label="Playlist download folder"
+                  disabled={playlistQueueing}
+                />
+                <button onclick={browsePlaylistFolder} disabled={playlistQueueing}>Browse…</button>
+                <button onclick={() => {
+                  playlistDirectory = "";
+                  playlistFolderError = "";
+                }} disabled={playlistQueueing}>Default</button>
+              </div>
+            </label>
+            {#if playlistFolderError}
+              <p class="status-note" role="alert">{playlistFolderError}</p>
+            {/if}
             {#if playlistTruncated}
               <p class="muted">Only the first 500 videos are listed.</p>
             {/if}
@@ -1233,7 +1350,12 @@
           {/if}
         </div>
         <div class="modal-footer">
-          {#if playlistLoading || playlistError || playlistSummary}
+          {#if playlistQueueing}
+            <button onclick={closePlaylist}>Continue in background</button>
+            <button class="btn-primary" disabled>
+              Queuing… ({Math.min(playlistQueueProcessed + 1, playlistQueueTotal)}/{playlistQueueTotal})
+            </button>
+          {:else if playlistLoading || playlistError || playlistSummary}
             <button onclick={closePlaylist} disabled={playlistQueueing}>
               {playlistError || playlistSummary ? "Close" : "Cancel"}
             </button>
@@ -2284,21 +2406,68 @@
     gap: 6px;
   }
 
+  .playlist-queue-banner {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 6px 14px;
+    border-bottom: 1px solid var(--border);
+    background: var(--panel-2);
+    color: var(--text);
+    font-size: 12px;
+  }
+
+  .playlist-queue-progress {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    color: var(--text);
+    font-size: 12px;
+  }
+
+  .playlist-queue-track {
+    flex: 1;
+    height: 7px;
+    min-width: 72px;
+    overflow: hidden;
+    background: var(--border-control);
+  }
+
+  .playlist-queue-track > span {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+    transition: width 120ms ease-out;
+  }
+
+  .queue-dismiss {
+    padding: 3px 7px;
+    border: 1px solid var(--border-control);
+    background: transparent;
+    color: var(--text);
+    font-size: 11px;
+    cursor: pointer;
+  }
+
   .playlist-list {
     max-height: 48vh;
     overflow-y: auto;
     border: 1px solid var(--border);
   }
 
-  .playlist-row {
+  .modal-body label.playlist-row {
     display: grid;
+    flex-direction: row;
     grid-template-columns: 16px 30px minmax(0, 1fr) auto;
     align-items: center;
+    justify-content: initial;
     gap: 8px;
-    min-height: 30px;
-    padding: 4px 8px;
+    height: 26px;
+    min-height: 26px;
+    padding: 0 8px;
     color: var(--text);
     font-size: 12px;
+    text-align: left;
     cursor: pointer;
   }
 
@@ -2310,20 +2479,23 @@
     background: var(--panel-2);
   }
 
-  .playlist-row.unavailable {
+  .modal-body label.playlist-row.unavailable {
     color: var(--muted);
     cursor: default;
   }
 
-  .playlist-check {
+  .modal-body input.playlist-check {
     width: 14px;
     height: 14px;
     margin: 0;
     padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
   }
 
   .playlist-index {
-    color: var(--muted);
+    color: inherit;
     text-align: right;
   }
 
@@ -2332,6 +2504,7 @@
     align-items: center;
     gap: 8px;
     min-width: 0;
+    text-align: left;
   }
 
   .playlist-entry-title > span {
@@ -2347,7 +2520,7 @@
 
   .playlist-duration {
     min-width: 54px;
-    color: var(--muted);
+    color: inherit;
     font-variant-numeric: tabular-nums;
     text-align: right;
   }

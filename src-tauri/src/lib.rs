@@ -99,6 +99,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             engine::start_download,
+            engine::start_playlist_download,
             engine::pause_download,
             engine::resume_download,
             engine::pause_all,
