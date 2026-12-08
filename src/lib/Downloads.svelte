@@ -757,8 +757,8 @@
     selectedId = id;
     menu = {
       id,
-      x: Math.min(e.clientX, window.innerWidth - 194),
-      y: Math.min(e.clientY, window.innerHeight - 154)
+      x: Math.max(8, Math.min(e.clientX, window.innerWidth - 194)),
+      y: Math.max(8, Math.min(e.clientY, window.innerHeight - 180))
     };
   }
 
@@ -1609,16 +1609,28 @@
 
 <style>
   :global(html) {
+    width: 100%;
     height: 100%;
+    overflow: clip;
+    overscroll-behavior: none;
+    background: #333333;
   }
 
   :global(body) {
+    width: 100%;
     height: 100%;
     margin: 0;
     padding: 0;
     font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
     font-size: 12px;
-    overflow: auto;
+    overflow: clip;
+    overscroll-behavior: none;
+    background: #333333;
+  }
+
+  :global(html:has(.app-shell.light)),
+  :global(body:has(.app-shell.light)) {
+    background: #f6f7f9;
   }
 
   .app-shell {
@@ -1669,9 +1681,13 @@
 
     display: flex;
     flex-direction: column;
-    height: 100%;
-    min-width: 1080px;
-    min-height: 520px;
+    width: 100%;
+    height: 100vh;
+    height: 100dvh;
+    min-width: 0;
+    min-height: 0;
+    overflow: clip;
+    box-sizing: border-box;
     background: var(--bg);
     color: var(--text);
   }
@@ -1874,7 +1890,9 @@
   .workspace {
     display: flex;
     flex: 1;
+    min-width: 0;
     min-height: 0;
+    overflow: hidden;
   }
 
   .sidebar {
@@ -1886,7 +1904,10 @@
     flex-direction: column;
     justify-content: space-between;
     padding: 10px 8px;
+    min-height: 0;
     overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
   }
 
   .side-section {
@@ -1971,14 +1992,18 @@
     display: flex;
     flex-direction: column;
     min-width: 0;
+    min-height: 0;
+    overflow: hidden;
     background: var(--bg-surface);
   }
 
   .table-wrap {
     flex: 1;
     min-width: 0;
+    min-height: 0;
     overflow-x: hidden;
     overflow-y: auto;
+    overscroll-behavior: contain;
   }
 
   table {
@@ -2214,6 +2239,7 @@
     display: flex;
     align-items: baseline;
     gap: 10px;
+    flex: 0 0 auto;
     background: var(--panel);
     border-top: 1px solid var(--border);
     padding: 8px 14px;
@@ -2337,8 +2363,11 @@
     display: flex;
     flex-direction: column;
     gap: 12px;
-    max-height: 70vh;
+    min-height: 0;
+    max-height: min(70vh, calc(100dvh - 160px));
     overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
   }
 
   .settings-grid {
@@ -2452,6 +2481,8 @@
   .playlist-list {
     max-height: 48vh;
     overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
     border: 1px solid var(--border);
   }
 
@@ -2600,7 +2631,12 @@
     position: fixed;
     z-index: 61;
     min-width: 180px;
+    max-width: calc(100vw - 16px);
+    max-height: calc(100dvh - 16px);
     padding: 2px;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
     background: var(--bg-surface);
     border: 1px solid var(--border-control);
     box-shadow: 2px 3px 8px rgba(0, 0, 0, 0.5);
@@ -2650,7 +2686,12 @@
     left: 0;
     z-index: 61;
     min-width: 230px;
+    max-width: calc(100vw - 16px);
+    max-height: calc(100dvh - 64px);
     padding: 2px;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
     background: var(--bg-surface);
     border: 1px solid var(--border-control);
     box-shadow: 2px 3px 8px rgba(0, 0, 0, 0.5);

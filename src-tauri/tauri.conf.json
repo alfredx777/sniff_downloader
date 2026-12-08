@@ -13,8 +13,10 @@
     "windows": [
       {
         "title": "Veloce",
-        "width": 800,
+        "width": 1080,
         "height": 600,
+        "minWidth": 1080,
+        "minHeight": 520,
         "visible": false
       }
     ],
